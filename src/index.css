@@ -1,0 +1,163 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    min-width: 1200px;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* RouteIQ Enterprise Design System Surfaces */
+.rq-app-shell {
+  background-color: #eef2f7;
+  color: #0f172a;
+}
+.dark .rq-app-shell {
+  background-color: #0b1120;
+  color: #f8fafc;
+}
+
+.rq-header-surface {
+  background-color: #f8fafc;
+  border-color: #cbd5e1;
+}
+.dark .rq-header-surface {
+  background-color: #111827;
+  border-color: #334155;
+}
+
+.rq-card {
+  background-color: #ffffff;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+.dark .rq-card {
+  background-color: #172235;
+  border: 1px solid #334155;
+  box-shadow: 0 8px 24px -10px rgba(2, 6, 23, 0.7);
+}
+
+.rq-card-elevated {
+  background-color: #f1f5f9;
+  border: 1px solid #cbd5e1;
+}
+.dark .rq-card-elevated {
+  background-color: #1e293b;
+  border: 1px solid #334155;
+}
+
+.rq-input {
+  background-color: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+}
+.dark .rq-input {
+  background-color: #111827;
+  border: 1px solid #334155;
+  color: #f8fafc;
+}
+.rq-input:focus {
+  outline: none;
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+}
+
+/* Subtle KPI gradient accents */
+.rq-kpi-blue {
+  background: linear-gradient(135deg, #ffffff 0%, #eff6ff 100%);
+  border: 1px solid #bfdbfe;
+}
+.dark .rq-kpi-blue {
+  background: linear-gradient(135deg, #172235 0%, #172a4a 100%);
+  border: 1px solid #2563eb55;
+}
+
+.rq-kpi-cyan {
+  background: linear-gradient(135deg, #ffffff 0%, #ecfeff 100%);
+  border: 1px solid #a5f3fc;
+}
+.dark .rq-kpi-cyan {
+  background: linear-gradient(135deg, #172235 0%, #113245 100%);
+  border: 1px solid #06b6d455;
+}
+
+.rq-kpi-purple {
+  background: linear-gradient(135deg, #ffffff 0%, #f5f3ff 100%);
+  border: 1px solid #ddd6fe;
+}
+.dark .rq-kpi-purple {
+  background: linear-gradient(135deg, #172235 0%, #241f46 100%);
+  border: 1px solid #8b5cf655;
+}
+
+.rq-kpi-emerald {
+  background: linear-gradient(135deg, #ffffff 0%, #ecfdf5 100%);
+  border: 1px solid #a7f3d0;
+}
+.dark .rq-kpi-emerald {
+  background: linear-gradient(135deg, #172235 0%, #11332e 100%);
+  border: 1px solid #10b98155;
+}
+
+.rq-kpi-amber {
+  background: linear-gradient(135deg, #ffffff 0%, #fffbeb 100%);
+  border: 1px solid #fde68a;
+}
+.dark .rq-kpi-amber {
+  background: linear-gradient(135deg, #172235 0%, #2f2518 100%);
+  border: 1px solid #f59e0b55;
+}
+
+/* Custom desktop scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

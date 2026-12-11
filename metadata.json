@@ -1,0 +1,8 @@
+{
+  "name": "RouteIQ",
+  "description": "Desktop fleet intelligence, corridor mapping, and dispatch analytics platform for logistics operations teams.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
