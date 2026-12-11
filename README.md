@@ -189,4 +189,4 @@ GitHub: [@kebedegeleta942-bot](https://github.com/kebedegeleta942-bot)
 
 ---
 
-**RouteIQ — Intelligent Mobility. Smarter Logistics. Better Operations.**
+**RouteIQ Intelligent Mobility. Smarter Logistics. Better Operations.**
