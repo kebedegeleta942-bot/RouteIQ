@@ -12,6 +12,7 @@ import { RouteInspectorPanel } from './components/RouteInspectorPanel';
 import { RouteMapCanvas } from './components/RouteMapCanvas';
 import { RoutePlannerView } from './components/RoutePlannerView';
 import { CommandOverviewView } from './components/modules/CommandOverviewView';
+import { LiveTrackingView } from './components/modules/LiveTrackingView';
 import { HomeView } from './components/modules/HomeView';
 import { VehiclePerformanceView } from './components/modules/FleetModules';
 import { FuelEnergyView } from './components/modules/FuelEnergyView';
@@ -253,87 +254,7 @@ function AppShell() {
 
       {/* 2. LIVE TRACKING */}
       {activeSection === 'live-tracking' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-12 gap-6 items-stretch">
-            <div className="col-span-9">
-              <RouteMapCanvas
-                hubs={HUB_NODES}
-                routes={filteredRoutes}
-                selectedRouteId={selectedRoute?.id ?? null}
-                onSelectRoute={setSelectedRouteId}
-                selectedHubId={selectedHubId}
-                onSelectHub={setSelectedHubId}
-                heightClass="h-[600px]"
-              />
-            </div>
-            <div className="col-span-3">
-              <RouteInspectorPanel
-                route={selectedRoute}
-                onUpdateStatus={handleUpdateRouteStatus}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-12 gap-6">
-            <div className="col-span-5 rq-card rounded-xl p-5">
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Live Corridor Queue
-                </h3>
-                <span className="font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
-                  {filteredRoutes.length} routes
-                </span>
-              </div>
-              <div className="divide-y divide-slate-200/70 dark:divide-slate-700/60 max-h-[320px] overflow-y-auto pr-1">
-                {filteredRoutes.map((r) => {
-                  const active = r.id === selectedRoute?.id;
-                  return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => setSelectedRouteId(r.id)}
-                      className={`w-full py-2.5 px-3 text-left flex items-center justify-between rounded-lg transition-colors ${
-                        active
-                          ? 'bg-blue-500/15 border border-blue-500/30'
-                          : 'hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
-                      }`}
-                    >
-                      <div>
-                        <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                          <span className="font-mono">{r.id}</span> · {r.corridor}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {r.stops[0]?.hubCode} → {r.stops[r.stops.length - 1]?.hubCode} ·{' '}
-                          {r.vehicleId}
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <span
-                          className={`text-xs font-semibold block ${
-                            r.status === 'Delayed'
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : r.status === 'On Schedule'
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-blue-600 dark:text-blue-400'
-                          }`}
-                        >
-                          {r.status}
-                        </span>
-                        <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
-                          {r.progressPct}%
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="col-span-7">
-              <CorridorComparisonPanel corridors={filteredCorridors} />
-            </div>
-          </div>
-        </div>
+        <LiveTrackingView focusRouteId={selectedRouteId} onNavigate={setActiveSection} />
       )}
 
       {/* 3. VEHICLE MANAGEMENT */}

@@ -226,6 +226,9 @@ export function buildOperationalAlerts(state: FleetState, now = Date.now()): Ope
   const out: OperationalAlert[] = [];
   const dayDiff = (iso?: string) => (iso ? Math.ceil((new Date(iso.length === 10 ? `${iso}T23:59:59` : iso).getTime() - now) / DAY) : Infinity);
 
+  state.sosDemos.filter((x) => x.status === 'Active').forEach((x) =>
+    out.push({ id: `sos-${x.id}`, group: 'critical', severity: 'critical', title: `SOS demonstration — ${x.vehicleId}`, detail: 'Demo emergency raised from Live Tracking (no real service contacted)', section: 'live-tracking' })
+  );
   state.routes.filter((r) => r.status === 'Delayed').forEach((r) =>
     out.push({ id: `late-${r.id}`, group: 'critical', severity: 'critical', title: `${r.id} delayed — ${r.vehicleId}`, detail: r.delayReason ?? 'Delay recorded by dispatch', section: 'live-tracking', meta: r.corridor.split(' · ')[1] })
   );
@@ -258,7 +261,7 @@ export function buildOperationalAlerts(state: FleetState, now = Date.now()): Ope
     });
   });
 
-  state.routes.filter((r) => r.deviationKm && r.status !== 'Completed').forEach((r) =>
+  state.routes.filter((r) => r.deviationKm && r.status !== 'Completed' && !state.ackedAlerts[`dev:${r.id}`]).forEach((r) =>
     out.push({ id: `dev-${r.id}`, group: 'deviation', severity: 'warning', title: `${r.id} off planned path by ${r.deviationKm} km`, detail: `${r.vehicleId} · ${r.driverName}. ${r.deviationNote ?? ''} (simulated)`, section: 'live-tracking' })
   );
 

@@ -24,6 +24,16 @@ export function projectToMap(lat: number, lng: number): { x: number; y: number }
   };
 }
 
+export function unprojectFromMap(x: number, y: number): { lat: number; lng: number } {
+  return {
+    lat: Number((MAP_LAT0 - (y - MAP_Y0) / MAP_SCALE).toFixed(4)),
+    lng: Number((MAP_LNG0 + (x - MAP_X0) / MAP_SCALE).toFixed(4)),
+  };
+}
+
+/** Pixels per kilometre on the demo map (approximate near the equator). */
+export const MAP_PX_PER_KM = MAP_SCALE / 111;
+
 /** Simplified national outline as [lng, lat] pairs, clockwise from the north-west. */
 const OUTLINE_LNG_LAT: Array<[number, number]> = [
   [36.55, 14.26], [37.0, 14.4], [37.9, 14.88], [38.45, 14.42], [39.1, 14.6],

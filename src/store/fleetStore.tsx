@@ -1,5 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react';
 import {
+  Geofence,
+  GeofenceCategory,
+  SosDemo,
   CustomerDelivery,
   Dispatch,
   DispatchPriority,
@@ -22,6 +25,7 @@ import {
 } from '../data/mockLogisticsData';
 import { projectToMap } from '../data/ethiopia';
 import { ETB_PER_USD, kmToMiles, kgToLbs } from '../data/seed/helpers';
+import { buildGeofences } from '../data/seed/tracking';
 import { Formatter, makeFormatter } from '../lib/format';
 import { FleetAction, FleetState, STATE_VERSION, fleetReducer } from './fleetReducer';
 import { buildDispatchRecord, buildRoute } from './builders';
@@ -53,6 +57,9 @@ export function createInitialState(now = new Date()): FleetState {
     orgSettings: DEFAULT_ORG_SETTINGS,
     userProfile: DEFAULT_USER_PROFILE,
     generalSettings: DEFAULT_GENERAL_SETTINGS,
+    geofences: buildGeofences(seed.hubs, now),
+    sosDemos: [],
+    ackedAlerts: {},
   };
 }
 
@@ -86,7 +93,8 @@ function loadState(): FleetState {
         const days = Math.floor((Date.now() - new Date(parsed.seededAt).getTime()) / DAY_MS);
         const { seededAt, ...rest } = parsed;
         const rebased = rebaseState(rest, days);
-        return { ...rebased, seededAt: new Date(new Date(seededAt).getTime() + days * DAY_MS).toISOString() };
+        const defaults = createInitialState(new Date(parsed.seededAt));
+        return { ...defaults, ...rebased, seededAt: new Date(new Date(seededAt).getTime() + days * DAY_MS).toISOString() };
       }
     }
   } catch {
@@ -205,6 +213,17 @@ export interface HubInput {
   parkingCapacity: number;
 }
 
+export interface GeofenceInput {
+  name: string;
+  category: GeofenceCategory;
+  lat: number;
+  lng: number;
+  radiusKm: number;
+  alertOnEntry: boolean;
+  alertOnExit: boolean;
+  notes?: string;
+}
+
 export interface FleetActions {
   registerVehicle: (input: VehicleInput) => Result<FleetVehicle>;
   addDriver: (input: DriverInput) => Result<FleetDriver>;
@@ -230,6 +249,12 @@ export interface FleetActions {
   recordHubArrival: (input: HubArrivalInput) => Result<HubVisit>;
   recordHubDeparture: (visitId: string) => Result;
   registerHub: (input: HubInput) => Result<HubNode>;
+  createGeofence: (input: GeofenceInput) => Result<Geofence>;
+  setGeofenceActive: (id: string, active: boolean) => Result;
+  deleteGeofence: (id: string) => Result;
+  acknowledgeAlert: (id: string) => void;
+  triggerSos: (vehicleId: string) => Result<SosDemo>;
+  resolveSos: (id: string) => Result;
   resetDemo: () => void;
 }
 
@@ -656,6 +681,46 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         dispatch({ type: 'HUB_DEPARTURE', visitId, at: nowIso() });
         return { ok: true };
       },
+      createGeofence: (i) => {
+        const st = s();
+        const errs: string[] = [];
+        if (!i.name.trim()) errs.push('Zone name is required.');
+        if (st.geofences.some((g) => g.name.toLowerCase() === i.name.trim().toLowerCase())) errs.push('A zone with this name already exists.');
+        if (!(i.radiusKm >= 0.2 && i.radiusKm <= 60)) errs.push('Radius must be between 0.2 and 60 km.');
+        if (i.lat < 3 || i.lat > 15 || i.lng < 32 || i.lng > 48) errs.push('Coordinates must fall within Ethiopia (lat 3–15, lng 32–48).');
+        if (!i.alertOnEntry && !i.alertOnExit) errs.push('Enable at least one alert (entry or exit).');
+        if (errs.length) return fail(errs[0], errs);
+        const geofence: Geofence = { ...i, name: i.name.trim(), id: nextId('GF-', st.geofences.map((g) => g.id), 100), active: true, createdAt: nowIso() };
+        dispatch({ type: 'ADD_GEOFENCE', geofence, at: nowIso() });
+        return { ok: true, data: geofence };
+      },
+      setGeofenceActive: (id, active) => {
+        const g = s().geofences.find((x) => x.id === id);
+        if (!g) return fail('Geofence not found.');
+        dispatch({ type: 'UPDATE_GEOFENCE', geofence: { ...g, active } });
+        return { ok: true };
+      },
+      deleteGeofence: (id) => {
+        if (!s().geofences.some((x) => x.id === id)) return fail('Geofence not found.');
+        dispatch({ type: 'DELETE_GEOFENCE', id, at: nowIso() });
+        return { ok: true };
+      },
+      acknowledgeAlert: (id) => dispatch({ type: 'ACK_ALERT', id, at: nowIso() }),
+      triggerSos: (vehicleId) => {
+        const st = s();
+        const v = st.vehicles.find((x) => x.id === vehicleId);
+        if (!v) return fail('Select a vehicle.');
+        if (st.sosDemos.some((x) => x.vehicleId === vehicleId && x.status === 'Active')) return fail(`${vehicleId} already has an active SOS demonstration.`);
+        const sos: SosDemo = { id: nextId('SOS-', st.sosDemos.map((x) => x.id), 1), vehicleId, driverId: v.driverId ?? null, at: nowIso(), status: 'Active' };
+        dispatch({ type: 'TRIGGER_SOS', sos });
+        return { ok: true, data: sos };
+      },
+      resolveSos: (id) => {
+        if (!s().sosDemos.some((x) => x.id === id && x.status === 'Active')) return fail('No active SOS demonstration with this id.');
+        dispatch({ type: 'RESOLVE_SOS', id, at: nowIso() });
+        return { ok: true };
+      },
+
       registerHub: (i) => {
         const st = s();
         const errs: string[] = [];

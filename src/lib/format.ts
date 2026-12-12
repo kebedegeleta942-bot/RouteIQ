@@ -74,3 +74,8 @@ export function toLocalInput(d: Date): string {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+
+/** Speed from canonical km/h in the display distance unit. */
+export function speedText(kmh: number, unit: GeneralSettingsState['distanceUnit']): string {
+  return unit === 'kilometers' ? `${Math.round(kmh)} km/h` : `${Math.round(kmh / 1.609344)} mph`;
+}

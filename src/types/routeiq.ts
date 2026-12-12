@@ -573,3 +573,32 @@ export interface ActivityRecord extends FleetActivityItem {
   at: string; // ISO
   entityId?: string;
 }
+
+/* ---------- Live tracking (Update 2) ---------- */
+export type GeofenceCategory = 'Depot' | 'Customer area' | 'Service zone' | 'Restricted zone' | 'High-risk area';
+
+/** Circular operational zone. Boundaries are circles only in this demo. */
+export interface Geofence {
+  id: string;
+  name: string;
+  category: GeofenceCategory;
+  lat: number;
+  lng: number;
+  radiusKm: number;
+  active: boolean;
+  alertOnEntry: boolean;
+  alertOnExit: boolean;
+  hubId?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+/** Demonstration SOS state; no real emergency service is contacted. */
+export interface SosDemo {
+  id: string;
+  vehicleId: string;
+  driverId?: string | null;
+  at: string;
+  status: 'Active' | 'Resolved';
+  resolvedAt?: string;
+}

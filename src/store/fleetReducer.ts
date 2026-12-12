@@ -22,6 +22,8 @@ import {
   VehicleConditionMap,
   VehicleOperationalStatus,
   DriverDutyStatus,
+  Geofence,
+  SosDemo,
 } from '../types/routeiq';
 import { recomputeHubStats } from '../data/seed';
 import { KM_PER_MILE } from '../data/seed/helpers';
@@ -47,6 +49,10 @@ export interface FleetState {
   orgSettings: OrganizationSettingsState;
   userProfile: UserProfileState;
   generalSettings: GeneralSettingsState;
+  geofences: Geofence[];
+  sosDemos: SosDemo[];
+  /** alert id → ISO timestamp it was acknowledged. */
+  ackedAlerts: Record<string, string>;
 }
 
 export const STATE_VERSION = 3;
@@ -105,6 +111,12 @@ export type FleetAction =
   | { type: 'SET_ORG_SETTINGS'; value: OrganizationSettingsState }
   | { type: 'SET_USER_PROFILE'; value: UserProfileState }
   | { type: 'SET_GENERAL_SETTINGS'; value: GeneralSettingsState }
+  | { type: 'ADD_GEOFENCE'; geofence: Geofence; at: string }
+  | { type: 'UPDATE_GEOFENCE'; geofence: Geofence }
+  | { type: 'DELETE_GEOFENCE'; id: string; at: string }
+  | { type: 'ACK_ALERT'; id: string; at: string }
+  | { type: 'TRIGGER_SOS'; sos: SosDemo }
+  | { type: 'RESOLVE_SOS'; id: string; at: string }
   | { type: 'REPLACE_STATE'; state: FleetState };
 
 /* ---------- helpers ---------- */
@@ -454,6 +466,41 @@ export function fleetReducer(s: FleetState, a: FleetAction): FleetState {
         activities: withAct(s, { category: 'Hub', title: `${v.vehicleId} departed ${hubCodeOf(s, v.hubId)}`, detail: `Slot ${v.parkingSlot} released`, entityId: v.id }, a.at),
       };
     }
+
+    case 'ADD_GEOFENCE':
+      return {
+        ...s,
+        geofences: [a.geofence, ...s.geofences],
+        activities: withAct(s, { category: 'Fleet', title: `Geofence "${a.geofence.name}" created`, detail: `${a.geofence.category} · ${a.geofence.radiusKm} km radius`, entityId: a.geofence.id }, a.at),
+      };
+    case 'UPDATE_GEOFENCE':
+      return { ...s, geofences: s.geofences.map((g) => (g.id === a.geofence.id ? a.geofence : g)) };
+    case 'DELETE_GEOFENCE': {
+      const g = s.geofences.find((x) => x.id === a.id);
+      if (!g) return s;
+      return {
+        ...s,
+        geofences: s.geofences.filter((x) => x.id !== a.id),
+        activities: withAct(s, { category: 'Fleet', title: `Geofence "${g.name}" deleted`, detail: g.category, entityId: g.id }, a.at),
+      };
+    }
+    case 'ACK_ALERT':
+      return { ...s, ackedAlerts: { ...s.ackedAlerts, [a.id]: a.at } };
+    case 'TRIGGER_SOS': {
+      const at = a.sos.at;
+      return {
+        ...s,
+        sosDemos: [a.sos, ...s.sosDemos],
+        notifications: withNote(s, { category: 'Fleet', severity: 'High', title: `SOS demonstration — ${a.sos.vehicleId}`, message: 'Demo emergency state raised from Live Tracking. No real emergency service was contacted.', targetSection: 'live-tracking' }, at),
+        activities: withAct(s, { category: 'Alert', title: `SOS demonstration raised for ${a.sos.vehicleId}`, detail: 'Simulated emergency state', entityId: a.sos.id }, at),
+      };
+    }
+    case 'RESOLVE_SOS':
+      return {
+        ...s,
+        sosDemos: s.sosDemos.map((x) => (x.id === a.id ? { ...x, status: 'Resolved', resolvedAt: a.at } : x)),
+        activities: withAct(s, { category: 'Alert', title: 'SOS demonstration resolved', detail: s.sosDemos.find((x) => x.id === a.id)?.vehicleId ?? '', entityId: a.id }, a.at),
+      };
 
     case 'PUSH_NOTIFICATION':
       return { ...s, notifications: [a.notification, ...s.notifications] };
