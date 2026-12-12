@@ -1,21 +1,22 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Anchor,
+  BatteryCharging,
   CheckCircle2,
   Compass,
   Layers,
   Maximize2,
   Minimize2,
   Navigation,
-  Snowflake,
-  Train,
+  ParkingSquare,
   Truck,
   Warehouse,
+  Wrench,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { FreightRoute, HubCategory, HubNode } from '../types/routeiq';
+import { LAKE_TANA, ethiopiaOutlinePath, lakePath } from '../data/ethiopia';
 
 interface RouteMapCanvasProps {
   hubs: HubNode[];
@@ -33,64 +34,43 @@ interface RouteMapCanvasProps {
 }
 
 const CORRIDOR_BACKBONES: Array<[string, string]> = [
-  ['hub-sea', 'hub-oak'],
-  ['hub-oak', 'hub-lax'],
-  ['hub-sea', 'hub-den'],
-  ['hub-oak', 'hub-den'],
-  ['hub-lax', 'hub-dal'],
-  ['hub-den', 'hub-chi'],
-  ['hub-den', 'hub-dal'],
-  ['hub-dal', 'hub-mem'],
-  ['hub-mem', 'hub-chi'],
-  ['hub-dal', 'hub-atl'],
-  ['hub-mem', 'hub-atl'],
-  ['hub-atl', 'hub-mia'],
-  ['hub-chi', 'hub-nwk'],
-  ['hub-atl', 'hub-nwk'],
+  ['hub-aaa', 'hub-aak'],
+  ['hub-aaa', 'hub-bsh'],
+  ['hub-bsh', 'hub-mdj'],
+  ['hub-mdj', 'hub-adm'],
+  ['hub-adm', 'hub-dir'],
+  ['hub-adm', 'hub-haw'],
+  ['hub-haw', 'hub-sha'],
+  ['hub-aaa', 'hub-jim'],
+  ['hub-aaa', 'hub-bhd'],
+  ['hub-bhd', 'hub-gon'],
+  ['hub-aaa', 'hub-mek'],
+  ['hub-gon', 'hub-mek'],
 ];
 
 function getHubIcon(category: HubCategory) {
   switch (category) {
-    case 'Port Terminal':
-      return Anchor;
-    case 'Cold-Chain Hub':
-      return Snowflake;
-    case 'Intermodal Rail':
-      return Train;
-    case 'Regional Depot':
+    case 'Charging Station Facility':
+      return BatteryCharging;
+    case 'Service & Maintenance Center':
+      return Wrench;
+    case 'Vehicle Parking Facility':
+      return ParkingSquare;
     default:
       return Warehouse;
   }
 }
 
 function getHubColors(category: HubCategory) {
-  switch (category) {
-    case 'Port Terminal':
-      return {
-        fill: '#0284C7',
-        bg: 'bg-sky-50 dark:bg-sky-950/60',
-        text: 'text-sky-600 dark:text-sky-400',
-      };
-    case 'Cold-Chain Hub':
-      return {
-        fill: '#0D9488',
-        bg: 'bg-teal-50 dark:bg-teal-950/60',
-        text: 'text-teal-600 dark:text-teal-400',
-      };
-    case 'Intermodal Rail':
-      return {
-        fill: '#7C3AED',
-        bg: 'bg-violet-50 dark:bg-violet-950/60',
-        text: 'text-violet-600 dark:text-violet-400',
-      };
-    case 'Regional Depot':
-    default:
-      return {
-        fill: '#2563EB',
-        bg: 'bg-blue-50 dark:bg-blue-950/60',
-        text: 'text-blue-600 dark:text-blue-400',
-      };
-  }
+  const palette = {
+    'Main Depot': { fill: '#3B82F6', bg: 'bg-blue-50 dark:bg-blue-950/60', text: 'text-blue-600 dark:text-blue-400' },
+    'Regional Depot': { fill: '#06B6D4', bg: 'bg-cyan-50 dark:bg-cyan-950/60', text: 'text-cyan-600 dark:text-cyan-400' },
+    'Distribution Center': { fill: '#8B5CF6', bg: 'bg-violet-50 dark:bg-violet-950/60', text: 'text-violet-600 dark:text-violet-400' },
+    'Vehicle Parking Facility': { fill: '#64748B', bg: 'bg-slate-100 dark:bg-slate-800', text: 'text-slate-600 dark:text-slate-300' },
+    'Charging Station Facility': { fill: '#10B981', bg: 'bg-emerald-50 dark:bg-emerald-950/60', text: 'text-emerald-600 dark:text-emerald-400' },
+    'Service & Maintenance Center': { fill: '#F59E0B', bg: 'bg-amber-50 dark:bg-amber-950/60', text: 'text-amber-600 dark:text-amber-400' },
+  } as const;
+  return palette[category];
 }
 
 function getRouteStrokeColor(status: FreightRoute['status']) {
@@ -322,42 +302,37 @@ export const RouteMapCanvas: React.FC<RouteMapCanvasProps> = ({
         <g
           transform={`translate(${500 + pan.x}, ${280 + pan.y}) scale(${zoom}) translate(-500, -280)`}
         >
-          {/* Continental Landmass Polygon */}
+          {/* Simplified Ethiopia outline (demo basemap) */}
           <path
-            d="M 108 58 L 285 60 L 495 58 L 620 82 L 735 126 L 845 104 L 912 115 L 928 158 L 882 212 L 856 266 L 818 354 L 832 456 L 810 502 L 774 478 L 758 418 L 692 414 L 628 424 L 560 442 L 498 486 L 456 472 L 418 422 L 348 410 L 252 406 L 178 386 L 122 330 L 88 242 L 96 135 Z"
+            d={ethiopiaOutlinePath()}
             className="fill-[#F8FAFC] dark:fill-[#152033] stroke-slate-300 dark:stroke-slate-700"
             strokeWidth="1.75"
             strokeLinejoin="round"
           />
-
-          {/* Regional Dividers */}
-          <path
-            d="M 270 62 L 270 404 M 525 60 L 525 456 M 740 126 L 740 416 M 270 282 L 836 282"
-            fill="none"
-            className="stroke-slate-100 dark:stroke-slate-800"
-            strokeWidth="1.25"
-            strokeDasharray="6 6"
-          />
+          <path d={lakePath(LAKE_TANA)} className="fill-[#DCE5F2] dark:fill-[#0B1120]" />
+          <text x="760" y="520" textAnchor="end" className="fill-slate-400 dark:fill-slate-600 text-[9px]">
+            Simplified demo basemap · not a survey-grade border
+          </text>
 
           {showWeatherLayer && (
             <g>
-              <circle cx="448" cy="224" r="56" fill="url(#advisory-wind)" />
+              <circle cx="330" cy="330" r="50" fill="url(#advisory-wind)" />
               <text
-                x="448"
-                y="218"
+                x="330"
+                y="326"
                 textAnchor="middle"
                 className="fill-amber-700 dark:fill-amber-400 text-[9.5px] font-medium"
               >
-                High Wind I-80
+                Heavy Rain (simulated)
               </text>
-              <circle cx="556" cy="356" r="46" fill="url(#advisory-traffic)" />
+              <circle cx="520" cy="310" r="40" fill="url(#advisory-traffic)" />
               <text
-                x="556"
-                y="352"
+                x="520"
+                y="306"
                 textAnchor="middle"
                 className="fill-rose-700 dark:fill-rose-400 text-[9.5px] font-medium"
               >
-                I-30 Work Zone
+                Road Works (simulated)
               </text>
             </g>
           )}
@@ -540,22 +515,9 @@ export const RouteMapCanvas: React.FC<RouteMapCanvasProps> = ({
           Delayed
         </span>
         <span className="text-slate-300 dark:text-slate-700">|</span>
-        <span className="flex items-center gap-1.5">
-          <Anchor className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-          Port
-        </span>
-        <span className="flex items-center gap-1.5">
-          <Snowflake className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-          Cold-Chain
-        </span>
-        <span className="flex items-center gap-1.5">
-          <Train className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
-          Rail
-        </span>
-        <span className="flex items-center gap-1.5">
-          <Warehouse className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-          Depot
-        </span>
+        <span className="flex items-center gap-1.5"><Warehouse className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />Depot</span>
+        <span className="flex items-center gap-1.5"><Wrench className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />Service</span>
+        <span className="flex items-center gap-1.5"><BatteryCharging className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />Charging</span>
       </div>
 
       {/* Bottom-right Hovered Hub or Selected Route Floating Card */}
@@ -574,7 +536,7 @@ export const RouteMapCanvas: React.FC<RouteMapCanvasProps> = ({
                       </div>
                       <div>
                         <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                          {hoveredHub.city}, {hoveredHub.state}
+                          {hoveredHub.city} · {hoveredHub.state}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
                           {hoveredHub.code} · {hoveredHub.category}
@@ -582,13 +544,13 @@ export const RouteMapCanvas: React.FC<RouteMapCanvasProps> = ({
                       </div>
                     </div>
                     <span className="font-mono tabular-nums text-xs font-semibold text-slate-900 dark:text-white">
-                      {hoveredHub.utilizationPct}% cap
+                      {hoveredHub.utilizationPct}% parked
                     </span>
                   </div>
                   <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-2 text-[11px]">
                     <div>
                       <span className="text-slate-500 dark:text-slate-400 block">
-                        Active Docks
+                        Bays Active
                       </span>
                       <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-white">
                         {hoveredHub.activeDocks}/{hoveredHub.dockDoors}
@@ -604,10 +566,10 @@ export const RouteMapCanvas: React.FC<RouteMapCanvasProps> = ({
                     </div>
                     <div>
                       <span className="text-slate-500 dark:text-slate-400 block">
-                        Daily Tons
+                        Visits Logged
                       </span>
                       <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-white">
-                        {hoveredHub.throughputTons.toLocaleString()}t
+                        {hoveredHub.throughputTons.toLocaleString()}
                       </span>
                     </div>
                   </div>
@@ -640,7 +602,7 @@ export const RouteMapCanvas: React.FC<RouteMapCanvasProps> = ({
                     Distance
                   </span>
                   <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-white">
-                    {selectedRoute.distanceMiles.toLocaleString()} mi
+                    {Math.round(selectedRoute.distanceMiles * 1.609).toLocaleString()} km
                   </span>
                 </div>
                 <div>

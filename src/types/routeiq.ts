@@ -19,6 +19,9 @@ export type NavSection =
   | 'user-profile'
   | 'general-settings';
 
+/** Ethiopian operating regions used for regional filtering. */
+export type FleetRegion = 'Central' | 'East' | 'South' | 'West' | 'North';
+
 export type ThemeMode = 'light' | 'dark';
 
 export type TimeframeOption = 'Today' | '7 Days' | '30 Days';
@@ -50,7 +53,13 @@ export interface VehicleConditionMap {
   suspension: ConditionHealth;
 }
 
-export type HubCategory = 'Regional Depot' | 'Port Terminal' | 'Cold-Chain Hub' | 'Intermodal Rail';
+export type HubCategory =
+  | 'Main Depot'
+  | 'Regional Depot'
+  | 'Distribution Center'
+  | 'Vehicle Parking Facility'
+  | 'Charging Station Facility'
+  | 'Service & Maintenance Center';
 
 export interface HubNode {
   id: string;
@@ -59,7 +68,7 @@ export interface HubNode {
   city: string;
   state: string;
   category: HubCategory;
-  region: 'West' | 'Midwest' | 'South' | 'Northeast';
+  region: FleetRegion;
   x: number;
   y: number;
   dockDoors: number;
@@ -68,6 +77,14 @@ export interface HubNode {
   turnaroundMinutes: number;
   utilizationPct: number;
   manager: string;
+  /** WGS-84 coordinates (simulated demo positions near the real city). */
+  lat?: number;
+  lng?: number;
+  parkingCapacity?: number;
+  contactPhone?: string;
+  operatingHours?: string;
+  services?: string[];
+  chargingPorts?: number;
 }
 
 export interface RouteStop {
@@ -81,7 +98,7 @@ export interface RouteStop {
 export interface FreightRoute {
   id: string;
   corridor: string;
-  region: 'West' | 'Midwest' | 'South' | 'Northeast';
+  region: FleetRegion;
   originId: string;
   destinationId: string;
   waypointIds: string[];
@@ -101,11 +118,20 @@ export interface FreightRoute {
   mpg: number;
   onTimeProbability: number;
   delayReason?: string;
+  dispatchId?: string;
+  driverId?: string;
+  /** Simulated route deviation against the assigned path (km). */
+  deviationKm?: number;
+  deviationNote?: string;
+  departureAt?: string;
+  completedAt?: string;
+  /** Actual simulated distance once a trip completes (miles, canonical unit). */
+  actualDistanceMiles?: number;
 }
 
 export interface CorridorMetric {
   corridor: string;
-  region: 'West' | 'Midwest' | 'South' | 'Northeast';
+  region: FleetRegion;
   activeRoutes: number;
   onTimePct: number;
   avgSpeedMph: number;
@@ -151,6 +177,12 @@ export interface FleetVehicle {
   customImageUrl?: string;
   conditions: VehicleConditionMap;
   assignedDriversHistory: string[];
+  driverId?: string | null;
+  insuranceExpiry?: string;
+  registrationExpiry?: string;
+  lastFuelDate?: string;
+  /** Payload capacity in kilograms (derived from category when absent). */
+  capacityKg?: number;
   deliveryHistory: Array<{ id: string; date: string; lane: string; status: string }>;
 }
 
@@ -170,9 +202,25 @@ export interface FleetDriver {
   milesDriven30d: number;
   phone: string;
   endorsements: string;
+  licenseNumber?: string;
+  licenseExpiry?: string;
+  hireDate?: string;
+  completedTrips?: number;
+  completedDeliveries?: number;
 }
 
-export type DeliveryStatus = 'In Transit' | 'Out for Delivery' | 'Delivered' | 'At Risk';
+export type DeliveryStatus =
+  | 'Pending'
+  | 'Assigned'
+  | 'Picked Up'
+  | 'In Transit'
+  | 'Out for Delivery'
+  | 'Delivered'
+  | 'Delayed'
+  | 'At Risk'
+  | 'Failed'
+  | 'Returned'
+  | 'Cancelled';
 
 export interface CustomerDelivery {
   id: string;
@@ -187,6 +235,19 @@ export interface CustomerDelivery {
   slaWindow: string;
   status: DeliveryStatus;
   priority: 'Standard' | 'Priority' | 'Cold-Chain Critical';
+  /** Empty string while the delivery is not yet part of a route. */
+  dispatchId?: string;
+  vehicleId?: string;
+  driverId?: string;
+  createdAt?: string;
+  deliveredAt?: string;
+  onTime?: boolean;
+  distanceKm?: number;
+  quantity?: number;
+  failureReason?: string;
+  contactPhone?: string;
+  originHubId?: string;
+  destinationHubId?: string;
 }
 
 export type MaintenanceCategory =
@@ -228,6 +289,7 @@ export type RepairStatus =
   | 'Reported'
   | 'Inspection'
   | 'Awaiting Parts'
+  | 'Approved'
   | 'In Progress'
   | 'Completed'
   | 'Cancelled';
@@ -390,20 +452,28 @@ export interface CostCategoryBudget {
 export interface FleetActivityItem {
   id: string;
   timestamp: string;
-  category: 'Dispatch' | 'Maintenance' | 'Alert' | 'Delivery' | 'Fuel';
+  category: 'Dispatch' | 'Maintenance' | 'Alert' | 'Delivery' | 'Fuel' | 'Fleet' | 'Hub' | 'Route';
   title: string;
   detail: string;
 }
 
 export interface AppNotification {
   id: string;
-  category: 'Delay Alerts' | 'Maintenance' | 'Hub Capacity' | 'Fuel & Billing';
+  category:
+    | 'Delay Alerts'
+    | 'Maintenance'
+    | 'Hub Capacity'
+    | 'Fuel & Billing'
+    | 'Dispatch'
+    | 'Fleet';
   severity: 'High' | 'Medium' | 'Info';
   title: string;
   message: string;
   timestamp: string;
   read: boolean;
   targetSection: NavSection;
+  /** ISO timestamp used for ordering newly generated notifications. */
+  at?: string;
 }
 
 export interface OrganizationSettingsState {
@@ -430,9 +500,76 @@ export interface UserProfileState {
 
 export interface GeneralSettingsState {
   distanceUnit: 'miles' | 'kilometers';
-  currency: 'USD' | 'CAD' | 'EUR';
+  currency: 'USD' | 'ETB' | 'EUR';
   defaultTimeframe: TimeframeOption;
   mapShowWeatherByDefault: boolean;
   mapShowCorridorsByDefault: boolean;
   compactTables: boolean;
+}
+
+/* ------------------------------------------------------------------ */
+/* Dispatch, hub operations and store-level shared types               */
+/* ------------------------------------------------------------------ */
+
+export type DispatchStatus =
+  | 'Pending'
+  | 'Approved'
+  | 'In Progress'
+  | 'Paused'
+  | 'Delayed'
+  | 'Completed'
+  | 'Cancelled';
+
+export type DispatchPriority = 'Standard' | 'High' | 'Urgent';
+
+export interface Dispatch {
+  id: string;
+  reference: string;
+  routeId: string;
+  deliveryIds: string[];
+  vehicleId: string;
+  driverId: string;
+  originHubId: string;
+  destinationHubId: string;
+  priority: DispatchPriority;
+  status: DispatchStatus;
+  scheduledDeparture: string; // ISO
+  expectedArrival: string; // ISO
+  startedAt?: string;
+  completedAt?: string;
+  plannedDistanceKm: number;
+  actualDistanceKm?: number;
+  actualDurationHours?: number;
+  instructions?: string;
+  notes?: string;
+  delayReason?: string;
+  createdAt: string;
+}
+
+export interface HubVisit {
+  id: string;
+  hubId: string;
+  vehicleId: string;
+  driverId?: string | null;
+  arrival: string; // ISO
+  departure?: string; // ISO
+  parkingSlot: string;
+  reason: string;
+  notes?: string;
+}
+
+/** Daily fleet snapshot used for previous-period comparisons (simulated history). */
+export interface FleetSnapshot {
+  date: string;
+  activeVehicles: number;
+  availableVehicles: number;
+  maintenanceVehicles: number;
+  activeDrivers: number;
+  availableDrivers: number;
+  utilizationPct: number;
+}
+
+export interface ActivityRecord extends FleetActivityItem {
+  at: string; // ISO
+  entityId?: string;
 }

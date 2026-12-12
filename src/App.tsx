@@ -31,68 +31,53 @@ import {
   OrganizationSettingsView,
   UserProfileView,
 } from './components/modules/SystemModules';
-import {
-  CORRIDOR_METRICS,
-  COST_BUDGETS,
-  DEFAULT_GENERAL_SETTINGS,
-  DEFAULT_ORG_SETTINGS,
-  DEFAULT_USER_PROFILE,
-  HUB_NODES,
-  INITIAL_DELIVERIES,
-  INITIAL_DRIVERS,
-  INITIAL_FUEL_TRANSACTIONS,
-  INITIAL_MAINTENANCE,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_REPAIR_TICKETS,
-  INITIAL_ROUTES,
-  INITIAL_VEHICLES,
-  PERFORMANCE_SERIES,
-  RECENT_ACTIVITIES,
-} from './data/mockLogisticsData';
+import { COST_BUDGETS, PERFORMANCE_SERIES } from './data/mockLogisticsData';
+import { FleetProvider, useFleet } from './store/fleetStore';
+import { ToastProvider } from './components/ui/Toast';
 import {
   AppNotification,
   CustomerDelivery,
   DeliveryStatus,
   DriverDutyStatus,
-  FleetDriver,
+  FleetRegion,
   FleetVehicle,
   FreightRoute,
   FuelTransaction,
-  GeneralSettingsState,
-  MaintenanceCategory,
   MaintenanceOrder,
   NavSection,
-  OrganizationSettingsState,
   RepairTicket,
   RouteStatus,
   ThemeMode,
   TimeframeOption,
-  UserProfileState,
   VehicleCategory,
-  VehicleConditionMap,
   VehicleOperationalStatus,
 } from './types/routeiq';
 
-const STORAGE_ROUTES_KEY = 'routeiq_routes_v2';
 const STORAGE_THEME_KEY = 'routeiq_theme_v2';
 
-const MAINT_TO_CONDITION: Record<MaintenanceCategory, keyof VehicleConditionMap> = {
-  'Engine Maintenance': 'engine',
-  'Tire Maintenance': 'tires',
-  'Brake System': 'brakes',
-  'Transmission & Gearbox': 'transmission',
-  'Electrical System': 'battery',
-  'Cooling System': 'cooling',
-  'Suspension & Steering': 'suspension',
-};
-
 export default function App() {
+  return (
+    <FleetProvider>
+      <ToastProvider>
+        <AppShell />
+      </ToastProvider>
+    </FleetProvider>
+  );
+}
+
+function AppShell() {
+  const { state, dispatch, actions } = useFleet();
+  const {
+    routes, vehicles, drivers, deliveries, maintenanceOrders, repairTickets,
+    fuelTransactions, notifications, orgSettings, userProfile, generalSettings, hubs: HUB_NODES,
+    corridorMetrics: CORRIDOR_METRICS,
+  } = state;
+  const nowIso = () => new Date().toISOString();
+
   const [activeSection, setActiveSection] = useState<NavSection>('home');
   const [searchQuery, setSearchQuery] = useState('');
-  const [timeframe, setTimeframe] = useState<TimeframeOption>('7 Days');
-  const [selectedRegion, setSelectedRegion] = useState<
-    'All' | 'West' | 'Midwest' | 'South' | 'Northeast'
-  >('All');
+  const [timeframe, setTimeframe] = useState<TimeframeOption>(generalSettings.defaultTimeframe ?? '7 Days');
+  const [selectedRegion, setSelectedRegion] = useState<'All' | FleetRegion>('All');
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
@@ -117,51 +102,7 @@ export default function App() {
     }
   }, [theme]);
 
-  const [routes, setRoutes] = useState<FreightRoute[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_ROUTES_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {
-      // Fallback
-    }
-    return INITIAL_ROUTES;
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_ROUTES_KEY, JSON.stringify(routes));
-    } catch {
-      // Ignore storage errors
-    }
-  }, [routes]);
-
-  const [vehicles, setVehicles] = useState<FleetVehicle[]>(INITIAL_VEHICLES);
-  const [drivers, setDrivers] = useState<FleetDriver[]>(INITIAL_DRIVERS);
-  const [deliveries, setDeliveries] = useState<CustomerDelivery[]>(INITIAL_DELIVERIES);
-  const [maintenanceOrders, setMaintenanceOrders] =
-    useState<MaintenanceOrder[]>(INITIAL_MAINTENANCE);
-  const [repairTickets, setRepairTickets] = useState<RepairTicket[]>(
-    INITIAL_REPAIR_TICKETS
-  );
-  const [fuelTransactions, setFuelTransactions] = useState<FuelTransaction[]>(
-    INITIAL_FUEL_TRANSACTIONS
-  );
-  const [notifications, setNotifications] =
-    useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
-  const [orgSettings, setOrgSettings] =
-    useState<OrganizationSettingsState>(DEFAULT_ORG_SETTINGS);
-  const [userProfile, setUserProfile] =
-    useState<UserProfileState>(DEFAULT_USER_PROFILE);
-  const [generalSettings, setGeneralSettings] = useState<GeneralSettingsState>(
-    DEFAULT_GENERAL_SETTINGS
-  );
-
-  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(
-    INITIAL_ROUTES[0]?.id ?? null
-  );
+  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [selectedHubId, setSelectedHubId] = useState<string | null>(null);
   const [homeTargetVehicleId, setHomeTargetVehicleId] = useState<string | null>(null);
   const [homeTargetCategory, setHomeTargetCategory] = useState<'All' | VehicleCategory | undefined>(
@@ -190,40 +131,24 @@ export default function App() {
   const filteredHubs = useMemo(() => {
     if (selectedRegion === 'All') return HUB_NODES;
     return HUB_NODES.filter((h) => h.region === selectedRegion);
-  }, [selectedRegion]);
+  }, [HUB_NODES, selectedRegion]);
 
   const filteredCorridors = useMemo(() => {
     if (selectedRegion === 'All') return CORRIDOR_METRICS;
     return CORRIDOR_METRICS.filter((c) => c.region === selectedRegion);
-  }, [selectedRegion]);
+  }, [CORRIDOR_METRICS, selectedRegion]);
 
   const selectedRoute = useMemo(() => {
     const match = filteredRoutes.find((r) => r.id === selectedRouteId);
-    return match || filteredRoutes[0] || null;
+    return match || filteredRoutes.find((r) => r.status !== 'Completed') || filteredRoutes[0] || null;
   }, [filteredRoutes, selectedRouteId]);
 
-  const handleUpdateRouteStatus = (routeId: string, newStatus: RouteStatus) => {
-    setRoutes((prev) =>
-      prev.map((r) => {
-        if (r.id !== routeId) return r;
-        const nextProgress =
-          newStatus === 'Completed'
-            ? 100
-            : newStatus === 'En Route' && r.progressPct === 0
-              ? 14
-              : r.progressPct;
-        return {
-          ...r,
-          status: newStatus,
-          progressPct: nextProgress,
-          delayReason: newStatus === 'On Schedule' ? undefined : r.delayReason,
-        };
-      })
-    );
-  };
+  /* ---- Handlers for modules that have not been upgraded yet: all delegate to the shared store ---- */
+  const handleUpdateRouteStatus = (routeId: string, status: RouteStatus) =>
+    dispatch({ type: 'UPDATE_ROUTE_STATUS', routeId, status, at: nowIso() });
 
   const handleCreateRoute = (newRoute: FreightRoute) => {
-    setRoutes((prev) => [newRoute, ...prev]);
+    dispatch({ type: 'CREATE_ROUTE', route: newRoute, at: nowIso() });
     setSelectedRouteId(newRoute.id);
   };
 
@@ -243,120 +168,36 @@ export default function App() {
     setActiveSection('vehicles');
   };
 
-  const handleUpdateVehicleStatus = (id: string, status: VehicleOperationalStatus) => {
-    setVehicles((prev) => prev.map((v) => (v.id === id ? { ...v, status } : v)));
-  };
-
-  const handleAddVehicle = (vehicle: FleetVehicle) => {
-    setVehicles((prev) => [vehicle, ...prev]);
-  };
-
-  const handleUpdateVehicle = (updated: FleetVehicle) => {
-    setVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
-  };
-
-  const handleUpdateDriverStatus = (id: string, status: DriverDutyStatus) => {
-    setDrivers((prev) => prev.map((d) => (d.id === id ? { ...d, status } : d)));
-  };
-
-  const handleUpdateDeliveryStatus = (id: string, status: DeliveryStatus) => {
-    setDeliveries((prev) => prev.map((d) => (d.id === id ? { ...d, status } : d)));
-  };
+  const handleUpdateVehicleStatus = (id: string, status: VehicleOperationalStatus) =>
+    dispatch({ type: 'UPDATE_VEHICLE_STATUS', id, status });
+  const handleAddVehicle = (vehicle: FleetVehicle) =>
+    dispatch({ type: 'REGISTER_VEHICLE', vehicle, at: nowIso() });
+  const handleUpdateVehicle = (vehicle: FleetVehicle) => dispatch({ type: 'UPDATE_VEHICLE', vehicle });
+  const handleUpdateDriverStatus = (id: string, status: DriverDutyStatus) =>
+    dispatch({ type: 'UPDATE_DRIVER_STATUS', id, status });
+  const handleUpdateDeliveryStatus = (id: string, status: DeliveryStatus) =>
+    dispatch({ type: 'UPDATE_DELIVERY_STATUS', id, status, at: nowIso() });
 
   const handleCompleteMaintenance = (
     id: string,
-    payload: {
-      finalCostUsd: number;
-      completedDate: string;
-      beforeImageUrl?: string;
-      afterImageUrl?: string;
-      markSystemHealthy: boolean;
-    }
+    payload: Parameters<typeof actions.completeMaintenance>[1]
   ) => {
-    const targetOrder = maintenanceOrders.find((m) => m.id === id);
-    setMaintenanceOrders((prev) =>
-      prev.map((m) =>
-        m.id === id
-          ? {
-              ...m,
-              priority: 'Completed',
-              finalCostUsd: payload.finalCostUsd,
-              completedDate: payload.completedDate,
-              beforeImageUrl: payload.beforeImageUrl ?? m.beforeImageUrl,
-              afterImageUrl: payload.afterImageUrl ?? m.afterImageUrl,
-            }
-          : m
-      )
-    );
-    if (targetOrder && payload.markSystemHealthy) {
-      const condKey = MAINT_TO_CONDITION[targetOrder.category];
-      setVehicles((prev) =>
-        prev.map((v) =>
-          v.id === targetOrder.vehicleId
-            ? {
-                ...v,
-                lastMaintenanceDate: payload.completedDate,
-                conditions: { ...v.conditions, [condKey]: 'Healthy' },
-              }
-            : v
-        )
-      );
-    }
+    actions.completeMaintenance(id, payload);
   };
+  const handleAddMaintenance = (order: MaintenanceOrder) =>
+    dispatch({ type: 'CREATE_MAINTENANCE', order, takeOutOfService: order.priority === 'Critical', at: nowIso() });
+  const handleCreateRepairTicket = (ticket: RepairTicket) => dispatch({ type: 'ADD_REPAIR_TICKET', ticket });
+  const handleUpdateRepairTicket = (ticket: RepairTicket, markSystemHealthy?: boolean) =>
+    dispatch({ type: 'UPDATE_REPAIR_TICKET', ticket, markSystemHealthy });
 
-  const handleAddMaintenance = (order: MaintenanceOrder) => {
-    setMaintenanceOrders((prev) => [order, ...prev]);
-  };
+  const handleAddFuelTx = (tx: FuelTransaction) => dispatch({ type: 'RECORD_FUEL', tx, at: nowIso() });
+  const handleUpdateFuelTx = (tx: FuelTransaction) => dispatch({ type: 'UPDATE_FUEL', tx });
+  const handleDeleteFuelTx = (id: string) => dispatch({ type: 'DELETE_FUEL', id });
 
-  const handleCreateRepairTicket = (ticket: RepairTicket) => {
-    setRepairTickets((prev) => [ticket, ...prev]);
-  };
-
-  const handleUpdateRepairTicket = (
-    updatedTicket: RepairTicket,
-    markSystemHealthy?: boolean
-  ) => {
-    setRepairTickets((prev) =>
-      prev.map((t) => (t.id === updatedTicket.id ? updatedTicket : t))
-    );
-    if (markSystemHealthy) {
-      const condKey = MAINT_TO_CONDITION[updatedTicket.component];
-      setVehicles((prev) =>
-        prev.map((v) =>
-          v.id === updatedTicket.vehicleId
-            ? {
-                ...v,
-                conditions: { ...v.conditions, [condKey]: 'Healthy' },
-              }
-            : v
-        )
-      );
-    }
-  };
-
-  const handleAddFuelTx = (tx: FuelTransaction) => {
-    setFuelTransactions((prev) => [tx, ...prev]);
-  };
-
-  const handleUpdateFuelTx = (updated: FuelTransaction) => {
-    setFuelTransactions((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-  };
-
-  const handleDeleteFuelTx = (id: string) => {
-    setFuelTransactions((prev) => prev.filter((t) => t.id !== id));
-  };
-
-  const handlePushNotification = (notif: AppNotification) => {
-    setNotifications((prev) => [notif, ...prev]);
-  };
-
-  const handleMarkNotificationRead = (id: string) => {
-    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-  };
-
-  const handleMarkAllNotificationsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-  };
+  const handlePushNotification = (notification: AppNotification) =>
+    dispatch({ type: 'PUSH_NOTIFICATION', notification });
+  const handleMarkNotificationRead = (id: string) => dispatch({ type: 'MARK_NOTIFICATION_READ', id });
+  const handleMarkAllNotificationsRead = () => dispatch({ type: 'MARK_ALL_NOTIFICATIONS_READ' });
 
   const performanceData = PERFORMANCE_SERIES[timeframe];
   const unreadNotificationCount = notifications.filter((n) => !n.read).length;
@@ -400,13 +241,6 @@ export default function App() {
       {activeSection === 'overview' && (
         <CommandOverviewView
           routes={filteredRoutes}
-          hubs={HUB_NODES}
-          vehicles={vehicles}
-          drivers={drivers}
-          deliveries={deliveries}
-          maintenanceOrders={maintenanceOrders}
-          activities={RECENT_ACTIVITIES}
-          performanceData={performanceData}
           timeframe={timeframe}
           selectedRoute={selectedRoute}
           selectedHubId={selectedHubId}
@@ -738,13 +572,13 @@ export default function App() {
       {activeSection === 'organization-settings' && (
         <OrganizationSettingsView
           settings={orgSettings}
-          onSave={setOrgSettings}
+          onSave={(value) => dispatch({ type: 'SET_ORG_SETTINGS', value })}
         />
       )}
 
       {/* 17. USER PROFILE */}
       {activeSection === 'user-profile' && (
-        <UserProfileView profile={userProfile} onSave={setUserProfile} />
+        <UserProfileView profile={userProfile} onSave={(value) => dispatch({ type: 'SET_USER_PROFILE', value })} />
       )}
 
       {/* 18. GENERAL SETTINGS */}
@@ -754,7 +588,7 @@ export default function App() {
           theme={theme}
           onSetTheme={setTheme}
           onSave={(next) => {
-            setGeneralSettings(next);
+            dispatch({ type: 'SET_GENERAL_SETTINGS', value: next });
             setTimeframe(next.defaultTimeframe);
           }}
         />

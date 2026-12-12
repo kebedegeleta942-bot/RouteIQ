@@ -1,0 +1,473 @@
+import {
+  ActivityRecord,
+  AppNotification,
+  CustomerDelivery,
+  DeliveryStatus,
+  Dispatch,
+  FleetDriver,
+  FleetSnapshot,
+  FleetVehicle,
+  FreightRoute,
+  FuelTransaction,
+  GeneralSettingsState,
+  HubNode,
+  HubVisit,
+  MaintenanceCategory,
+  MaintenanceOrder,
+  OrganizationSettingsState,
+  RepairTicket,
+  RouteStatus,
+  CorridorMetric,
+  UserProfileState,
+  VehicleConditionMap,
+  VehicleOperationalStatus,
+  DriverDutyStatus,
+} from '../types/routeiq';
+import { recomputeHubStats } from '../data/seed';
+import { KM_PER_MILE } from '../data/seed/helpers';
+import { nextParkingSlot } from './rules';
+
+export interface FleetState {
+  version: number;
+  seededAt: string;
+  hubs: HubNode[];
+  routes: FreightRoute[];
+  vehicles: FleetVehicle[];
+  drivers: FleetDriver[];
+  deliveries: CustomerDelivery[];
+  dispatches: Dispatch[];
+  maintenanceOrders: MaintenanceOrder[];
+  repairTickets: RepairTicket[];
+  fuelTransactions: FuelTransaction[];
+  notifications: AppNotification[];
+  activities: ActivityRecord[];
+  hubVisits: HubVisit[];
+  snapshots: FleetSnapshot[];
+  corridorMetrics: CorridorMetric[];
+  orgSettings: OrganizationSettingsState;
+  userProfile: UserProfileState;
+  generalSettings: GeneralSettingsState;
+}
+
+export const STATE_VERSION = 3;
+
+const MAINT_TO_CONDITION: Record<MaintenanceCategory, keyof VehicleConditionMap> = {
+  'Engine Maintenance': 'engine',
+  'Tire Maintenance': 'tires',
+  'Brake System': 'brakes',
+  'Transmission & Gearbox': 'transmission',
+  'Electrical System': 'battery',
+  'Cooling System': 'cooling',
+  'Suspension & Steering': 'suspension',
+};
+
+type Note = Pick<AppNotification, 'category' | 'severity' | 'title' | 'message' | 'targetSection'>;
+type Act = Pick<ActivityRecord, 'category' | 'title' | 'detail' | 'entityId'>;
+
+export type FleetAction =
+  | { type: 'REGISTER_VEHICLE'; vehicle: FleetVehicle; at: string }
+  | { type: 'UPDATE_VEHICLE'; vehicle: FleetVehicle }
+  | { type: 'UPDATE_VEHICLE_STATUS'; id: string; status: VehicleOperationalStatus }
+  | { type: 'ADD_DRIVER'; driver: FleetDriver; at: string }
+  | { type: 'UPDATE_DRIVER_STATUS'; id: string; status: DriverDutyStatus }
+  | { type: 'ASSIGN_DRIVER'; vehicleId: string; driverId: string | null; at: string }
+  | { type: 'CREATE_DELIVERY'; delivery: CustomerDelivery; at: string }
+  | { type: 'UPDATE_DELIVERY_STATUS'; id: string; status: DeliveryStatus; at: string }
+  | { type: 'CREATE_DISPATCH'; dispatch: Dispatch; route: FreightRoute; at: string }
+  | { type: 'APPROVE_DISPATCH'; id: string; at: string }
+  | { type: 'START_TRIP'; id: string; at: string }
+  | { type: 'PAUSE_TRIP'; id: string; at: string }
+  | { type: 'RESUME_TRIP'; id: string; at: string }
+  | { type: 'ADVANCE_TRIP'; id: string; pct: number }
+  | { type: 'COMPLETE_TRIP'; id: string; at: string; actualKm: number; actualHours: number }
+  | { type: 'CANCEL_DISPATCH'; id: string; at: string }
+  | { type: 'RECORD_DELAY'; id: string; reason: string; at: string }
+  | { type: 'CREATE_ROUTE'; route: FreightRoute; at: string }
+  | { type: 'UPDATE_ROUTE_STATUS'; routeId: string; status: RouteStatus; at: string; actualKm?: number; actualHours?: number }
+  | { type: 'CREATE_MAINTENANCE'; order: MaintenanceOrder; ticket?: RepairTicket; takeOutOfService: boolean; at: string }
+  | {
+      type: 'COMPLETE_MAINTENANCE';
+      id: string;
+      at: string;
+      payload: { finalCostUsd: number; completedDate: string; beforeImageUrl?: string; afterImageUrl?: string; markSystemHealthy: boolean };
+    }
+  | { type: 'ADD_REPAIR_TICKET'; ticket: RepairTicket }
+  | { type: 'UPDATE_REPAIR_TICKET'; ticket: RepairTicket; markSystemHealthy?: boolean }
+  | { type: 'RECORD_FUEL'; tx: FuelTransaction; at: string }
+  | { type: 'UPDATE_FUEL'; tx: FuelTransaction }
+  | { type: 'DELETE_FUEL'; id: string }
+  | { type: 'REGISTER_HUB'; hub: HubNode; at: string }
+  | { type: 'HUB_ARRIVAL'; visit: HubVisit; at: string }
+  | { type: 'HUB_DEPARTURE'; visitId: string; at: string }
+  | { type: 'PUSH_NOTIFICATION'; notification: AppNotification }
+  | { type: 'MARK_NOTIFICATION_READ'; id: string }
+  | { type: 'MARK_ALL_NOTIFICATIONS_READ' }
+  | { type: 'SET_ORG_SETTINGS'; value: OrganizationSettingsState }
+  | { type: 'SET_USER_PROFILE'; value: UserProfileState }
+  | { type: 'SET_GENERAL_SETTINGS'; value: GeneralSettingsState }
+  | { type: 'REPLACE_STATE'; state: FleetState };
+
+/* ---------- helpers ---------- */
+
+function withNote(s: FleetState, n: Note, at: string): AppNotification[] {
+  const id = `NOTIF-${s.notifications.length + 1}-${at.slice(11, 19).replace(/:/g, '')}`;
+  return [{ ...n, id, read: false, timestamp: 'Just now', at }, ...s.notifications];
+}
+
+function withAct(s: FleetState, a: Act, at: string): ActivityRecord[] {
+  const id = `ACT-${s.activities.length + 1}-${at.slice(11, 19).replace(/:/g, '')}`;
+  const d = new Date(at);
+  const ts = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return [{ ...a, id, at, timestamp: ts }, ...s.activities].slice(0, 120);
+}
+
+function withHubStats(s: FleetState, visits: HubVisit[]): Pick<FleetState, 'hubVisits' | 'hubs'> {
+  return { hubVisits: visits, hubs: recomputeHubStats(s.hubs, visits) };
+}
+
+const mapRoute = (s: FleetState, id: string, fn: (r: FreightRoute) => FreightRoute) =>
+  s.routes.map((r) => (r.id === id ? fn(r) : r));
+
+const hubCodeOf = (s: FleetState, id: string) => s.hubs.find((h) => h.id === id)?.code ?? id;
+const hubCityOf = (s: FleetState, id: string) => s.hubs.find((h) => h.id === id)?.city ?? id;
+
+function applyStart(s: FleetState, d: Dispatch, at: string): FleetState {
+  const origin = hubCityOf(s, d.originHubId);
+  const dest = hubCityOf(s, d.destinationHubId);
+  let visits = s.hubVisits.map((v) =>
+    v.vehicleId === d.vehicleId && !v.departure ? { ...v, departure: at } : v
+  );
+  const next: FleetState = {
+    ...s,
+    dispatches: s.dispatches.map((x) => (x.id === d.id ? { ...x, status: 'In Progress', startedAt: at } : x)),
+    routes: mapRoute(s, d.routeId, (r) => ({ ...r, status: 'En Route', progressPct: Math.max(r.progressPct, 4), departureAt: at })),
+    vehicles: s.vehicles.map((v) =>
+      v.id === d.vehicleId
+        ? { ...v, status: 'In Transit', currentRouteId: d.routeId, utilizationPct: Math.max(v.utilizationPct, 80), deliveryHistory: [...d.deliveryIds.slice(0, 1).map((id) => ({ id, date: at.slice(0, 10), lane: `${origin} → ${dest}`, status: 'In Transit' })), ...v.deliveryHistory] }
+        : v
+    ),
+    drivers: s.drivers.map((dr) => (dr.id === d.driverId ? { ...dr, status: 'On Duty - Driving', activeRouteId: d.routeId } : dr)),
+    deliveries: s.deliveries.map((x) => (d.deliveryIds.includes(x.id) && ['Assigned', 'Pending'].includes(x.status) ? { ...x, status: 'In Transit' } : x)),
+    ...withHubStats(s, visits),
+  };
+  visits = next.hubVisits;
+  return {
+    ...next,
+    notifications: withNote(next, { category: 'Dispatch', severity: 'Info', title: `${d.reference} trip started`, message: `${d.vehicleId} departed ${hubCodeOf(s, d.originHubId)} for ${hubCodeOf(s, d.destinationHubId)} with ${d.deliveryIds.length} deliveries.`, targetSection: 'live-tracking' }, at),
+    activities: withAct(next, { category: 'Dispatch', title: `${d.reference} departed ${hubCodeOf(s, d.originHubId)}`, detail: `${d.vehicleId} · ${d.deliveryIds.length} deliveries · simulated tracking`, entityId: d.id }, at),
+  };
+}
+
+function applyComplete(s: FleetState, d: Dispatch, at: string, actualKm: number, actualHours: number): FleetState {
+  const plannedHours = (new Date(d.expectedArrival).getTime() - new Date(d.scheduledDeparture).getTime()) / 3_600_000;
+  const onTime = d.status !== 'Delayed' && actualHours <= plannedHours * 1.15;
+  const miles = actualKm / KM_PER_MILE;
+  const slot = nextParkingSlot(s.hubVisits, d.destinationHubId);
+  const visit: HubVisit = {
+    id: `HV-${s.hubVisits.length + 900}-${at.slice(14, 19).replace(':', '')}`,
+    hubId: d.destinationHubId,
+    vehicleId: d.vehicleId,
+    driverId: d.driverId,
+    arrival: at,
+    parkingSlot: slot,
+    reason: 'Trip completed — cargo unloading',
+  };
+  const next: FleetState = {
+    ...s,
+    dispatches: s.dispatches.map((x) => (x.id === d.id ? { ...x, status: 'Completed', completedAt: at, actualDistanceKm: actualKm, actualDurationHours: Number(actualHours.toFixed(1)), notes: onTime ? 'Trip completed (simulated).' : 'Trip completed behind schedule (simulated).' } : x)),
+    routes: mapRoute(s, d.routeId, (r) => ({ ...r, status: 'Completed', progressPct: 100, completedAt: at, actualDistanceMiles: Number(miles.toFixed(1)), stops: r.stops.map((st) => ({ ...st, status: 'Departed' as const })) })),
+    deliveries: s.deliveries.map((x) => (d.deliveryIds.includes(x.id) && !['Failed', 'Returned', 'Cancelled'].includes(x.status) ? { ...x, status: 'Delivered', deliveredAt: at, onTime } : x)),
+    vehicles: s.vehicles.map((v) =>
+      v.id === d.vehicleId
+        ? {
+            ...v,
+            status: 'Available',
+            currentRouteId: null,
+            odometerMiles: Math.round((v.odometerMiles + miles) * 10) / 10,
+            nextServiceMiles: Math.max(0, Math.round(v.nextServiceMiles - miles)),
+            fuelOrBatteryPct: Math.max(8, v.fuelOrBatteryPct - Math.min(45, Math.round(actualKm / 9))),
+            deliveryHistory: v.deliveryHistory.map((h) => (d.deliveryIds.includes(h.id) ? { ...h, status: 'Delivered' } : h)),
+          }
+        : v
+    ),
+    drivers: s.drivers.map((dr) =>
+      dr.id === d.driverId
+        ? {
+            ...dr,
+            status: 'Available',
+            activeRouteId: null,
+            completedTrips: (dr.completedTrips ?? 0) + 1,
+            completedDeliveries: (dr.completedDeliveries ?? 0) + d.deliveryIds.length,
+            milesDriven30d: Math.round(dr.milesDriven30d + miles),
+            hosRemainingHours: Math.max(0, Number((dr.hosRemainingHours - actualHours).toFixed(1))),
+          }
+        : dr
+    ),
+    ...withHubStats(s, [visit, ...s.hubVisits]),
+  };
+  return {
+    ...next,
+    notifications: withNote(next, { category: 'Dispatch', severity: onTime ? 'Info' : 'Medium', title: `${d.reference} completed`, message: `${d.vehicleId} reached ${hubCodeOf(s, d.destinationHubId)} after ${Math.round(actualKm)} km · ${actualHours.toFixed(1)} h (simulated).`, targetSection: 'dispatch' }, at),
+    activities: withAct(next, { category: 'Delivery', title: `${d.reference} completed at ${hubCodeOf(s, d.destinationHubId)}`, detail: `${d.vehicleId} · ${Math.round(actualKm)} km · ${d.deliveryIds.length} deliveries delivered`, entityId: d.id }, at),
+  };
+}
+
+export function fleetReducer(s: FleetState, a: FleetAction): FleetState {
+  switch (a.type) {
+    case 'REPLACE_STATE':
+      return a.state;
+
+    case 'REGISTER_VEHICLE':
+      return {
+        ...s,
+        vehicles: [a.vehicle, ...s.vehicles],
+        notifications: withNote(s, { category: 'Fleet', severity: 'Info', title: `Vehicle ${a.vehicle.id} registered`, message: `${a.vehicle.manufacturer} ${a.vehicle.makeModel} (${a.vehicle.registrationNumber}) added and available for dispatch.`, targetSection: 'vehicles' }, a.at),
+        activities: withAct(s, { category: 'Fleet', title: `Vehicle ${a.vehicle.id} registered`, detail: `${a.vehicle.registrationNumber} · ${a.vehicle.category}`, entityId: a.vehicle.id }, a.at),
+      };
+    case 'UPDATE_VEHICLE':
+      return { ...s, vehicles: s.vehicles.map((v) => (v.id === a.vehicle.id ? a.vehicle : v)) };
+    case 'UPDATE_VEHICLE_STATUS':
+      return { ...s, vehicles: s.vehicles.map((v) => (v.id === a.id ? { ...v, status: a.status } : v)) };
+
+    case 'ADD_DRIVER':
+      return {
+        ...s,
+        drivers: [a.driver, ...s.drivers],
+        activities: withAct(s, { category: 'Fleet', title: `Driver ${a.driver.name} added`, detail: `${a.driver.id} · ${a.driver.licenseClass}`, entityId: a.driver.id }, a.at),
+      };
+    case 'UPDATE_DRIVER_STATUS':
+      return { ...s, drivers: s.drivers.map((d) => (d.id === a.id ? { ...d, status: a.status } : d)) };
+
+    case 'ASSIGN_DRIVER': {
+      const vehicle = s.vehicles.find((v) => v.id === a.vehicleId);
+      const driver = a.driverId ? s.drivers.find((d) => d.id === a.driverId) : null;
+      if (!vehicle) return s;
+      const prevDriverId = vehicle.driverId ?? null;
+      return {
+        ...s,
+        vehicles: s.vehicles.map((v) => {
+          if (v.id === a.vehicleId)
+            return {
+              ...v,
+              driverId: driver?.id ?? null,
+              driverName: driver?.name ?? null,
+              assignedDriversHistory: driver && !v.assignedDriversHistory.includes(driver.name) ? [...v.assignedDriversHistory, driver.name] : v.assignedDriversHistory,
+            };
+          if (driver && v.driverId === driver.id) return { ...v, driverId: null, driverName: null };
+          return v;
+        }),
+        drivers: s.drivers.map((d) => {
+          if (driver && d.id === driver.id) return { ...d, assignedVehicleId: a.vehicleId };
+          if (d.id === prevDriverId || (driver && d.assignedVehicleId === a.vehicleId)) return { ...d, assignedVehicleId: null };
+          return d;
+        }),
+        activities: withAct(s, { category: 'Fleet', title: driver ? `${driver.name} assigned to ${a.vehicleId}` : `Driver unassigned from ${a.vehicleId}`, detail: 'Assignment visible in Vehicles and Drivers', entityId: a.vehicleId }, a.at),
+      };
+    }
+
+    case 'CREATE_DELIVERY':
+      return {
+        ...s,
+        deliveries: [a.delivery, ...s.deliveries],
+        notifications: withNote(s, { category: 'Dispatch', severity: 'Info', title: `Delivery ${a.delivery.id} awaiting dispatch`, message: `${a.delivery.customerName}: ${a.delivery.originCity} → ${a.delivery.destinationCity}.`, targetSection: 'deliveries' }, a.at),
+        activities: withAct(s, { category: 'Delivery', title: `Delivery ${a.delivery.id} created`, detail: `${a.delivery.customerName} · ${a.delivery.cargoSummary}`, entityId: a.delivery.id }, a.at),
+      };
+    case 'UPDATE_DELIVERY_STATUS':
+      return {
+        ...s,
+        deliveries: s.deliveries.map((d) => (d.id === a.id ? { ...d, status: a.status, deliveredAt: a.status === 'Delivered' ? a.at : d.deliveredAt, onTime: a.status === 'Delivered' ? d.onTime ?? true : d.onTime } : d)),
+      };
+
+    case 'CREATE_DISPATCH': {
+      const d = a.dispatch;
+      return {
+        ...s,
+        dispatches: [d, ...s.dispatches],
+        routes: [a.route, ...s.routes],
+        deliveries: s.deliveries.map((x) => (d.deliveryIds.includes(x.id) ? { ...x, status: 'Assigned', routeId: a.route.id, dispatchId: d.id, vehicleId: d.vehicleId, driverId: d.driverId } : x)),
+        notifications: withNote(s, { category: 'Dispatch', severity: 'Info', title: `${d.reference} created`, message: `${d.vehicleId} · ${d.deliveryIds.length} deliveries · ${hubCodeOf(s, d.originHubId)} → ${hubCodeOf(s, d.destinationHubId)}.`, targetSection: 'dispatch' }, a.at),
+        activities: withAct(s, { category: 'Dispatch', title: `${d.reference} created`, detail: `${d.vehicleId} · ${d.priority} priority`, entityId: d.id }, a.at),
+      };
+    }
+    case 'APPROVE_DISPATCH':
+      return { ...s, dispatches: s.dispatches.map((d) => (d.id === a.id && d.status === 'Pending' ? { ...d, status: 'Approved' } : d)), activities: withAct(s, { category: 'Dispatch', title: `Dispatch approved`, detail: a.id, entityId: a.id }, a.at) };
+    case 'START_TRIP': {
+      const d = s.dispatches.find((x) => x.id === a.id);
+      if (!d || !['Pending', 'Approved'].includes(d.status)) return s;
+      return applyStart(s, d, a.at);
+    }
+    case 'PAUSE_TRIP':
+    case 'RESUME_TRIP': {
+      const pause = a.type === 'PAUSE_TRIP';
+      const d = s.dispatches.find((x) => x.id === a.id);
+      if (!d) return s;
+      return {
+        ...s,
+        dispatches: s.dispatches.map((x) => (x.id === a.id ? { ...x, status: pause ? 'Paused' : 'In Progress' } : x)),
+        activities: withAct(s, { category: 'Dispatch', title: `${d.reference} ${pause ? 'paused' : 'resumed'}`, detail: d.vehicleId, entityId: d.id }, a.at),
+      };
+    }
+    case 'ADVANCE_TRIP': {
+      const d = s.dispatches.find((x) => x.id === a.id);
+      if (!d) return s;
+      return { ...s, routes: mapRoute(s, d.routeId, (r) => ({ ...r, progressPct: Math.min(99, Math.max(r.progressPct, a.pct)) })) };
+    }
+    case 'COMPLETE_TRIP': {
+      const d = s.dispatches.find((x) => x.id === a.id);
+      if (!d || !['In Progress', 'Paused', 'Delayed'].includes(d.status)) return s;
+      return applyComplete(s, d, a.at, a.actualKm, a.actualHours);
+    }
+    case 'CANCEL_DISPATCH': {
+      const d = s.dispatches.find((x) => x.id === a.id);
+      if (!d || !['Pending', 'Approved'].includes(d.status)) return s;
+      return {
+        ...s,
+        dispatches: s.dispatches.map((x) => (x.id === a.id ? { ...x, status: 'Cancelled' } : x)),
+        routes: mapRoute(s, d.routeId, (r) => ({ ...r, status: 'Scheduled' as const, delayReason: 'Dispatch cancelled' })),
+        deliveries: s.deliveries.map((x) => (d.deliveryIds.includes(x.id) ? { ...x, status: 'Pending', dispatchId: '', vehicleId: undefined, driverId: undefined, routeId: '' } : x)),
+        activities: withAct(s, { category: 'Dispatch', title: `${d.reference} cancelled`, detail: 'Deliveries returned to the unassigned list', entityId: d.id }, a.at),
+      };
+    }
+    case 'RECORD_DELAY': {
+      const d = s.dispatches.find((x) => x.id === a.id);
+      if (!d) return s;
+      return {
+        ...s,
+        dispatches: s.dispatches.map((x) => (x.id === a.id ? { ...x, status: 'Delayed', delayReason: a.reason } : x)),
+        routes: mapRoute(s, d.routeId, (r) => ({ ...r, status: 'Delayed', delayReason: a.reason, onTimeProbability: Math.min(r.onTimeProbability, 70) })),
+        deliveries: s.deliveries.map((x) => (d.deliveryIds.includes(x.id) && ['In Transit', 'Out for Delivery', 'Picked Up'].includes(x.status) ? { ...x, status: 'At Risk' } : x)),
+        notifications: withNote(s, { category: 'Delay Alerts', severity: 'High', title: `${d.reference} delayed`, message: a.reason, targetSection: 'dispatch' }, a.at),
+        activities: withAct(s, { category: 'Alert', title: `${d.reference} delay recorded`, detail: a.reason, entityId: d.id }, a.at),
+      };
+    }
+
+    case 'CREATE_ROUTE':
+      return { ...s, routes: [a.route, ...s.routes], activities: withAct(s, { category: 'Route', title: `Route ${a.route.id} planned`, detail: a.route.corridor, entityId: a.route.id }, a.at) };
+    case 'UPDATE_ROUTE_STATUS': {
+      const r = s.routes.find((x) => x.id === a.routeId);
+      if (!r) return s;
+      const linked = r.dispatchId ? s.dispatches.find((d) => d.id === r.dispatchId) : undefined;
+      if (a.status === 'Completed' && linked && ['In Progress', 'Paused', 'Delayed'].includes(linked.status)) {
+        return applyComplete(s, linked, a.at, a.actualKm ?? linked.plannedDistanceKm, a.actualHours ?? r.estimatedHours);
+      }
+      if (a.status === 'En Route' && linked && ['Pending', 'Approved'].includes(linked.status)) return applyStart(s, linked, a.at);
+      const progress = a.status === 'Completed' ? 100 : a.status === 'En Route' && r.progressPct === 0 ? 14 : r.progressPct;
+      return {
+        ...s,
+        routes: mapRoute(s, r.id, (x) => ({ ...x, status: a.status, progressPct: progress, delayReason: a.status === 'On Schedule' ? undefined : x.delayReason })),
+        dispatches: linked ? s.dispatches.map((d) => (d.id === linked.id ? { ...d, status: a.status === 'Delayed' ? 'Delayed' : d.status === 'Delayed' && a.status === 'On Schedule' ? 'In Progress' : d.status } : d)) : s.dispatches,
+      };
+    }
+
+    case 'CREATE_MAINTENANCE': {
+      const v = s.vehicles.find((x) => x.id === a.order.vehicleId);
+      const out = a.takeOutOfService && v && v.status !== 'In Transit';
+      const key = MAINT_TO_CONDITION[a.order.category];
+      return {
+        ...s,
+        maintenanceOrders: [a.order, ...s.maintenanceOrders],
+        repairTickets: a.ticket ? [a.ticket, ...s.repairTickets] : s.repairTickets,
+        vehicles: s.vehicles.map((x) =>
+          x.id === a.order.vehicleId
+            ? { ...x, status: out ? 'Maintenance' : x.status, conditions: a.order.priority === 'Critical' ? { ...x.conditions, [key]: 'Critical' } : x.conditions[key] === 'Healthy' ? { ...x.conditions, [key]: 'Needs attention' } : x.conditions }
+            : x
+        ),
+        notifications: withNote(s, { category: 'Maintenance', severity: a.order.priority === 'Critical' ? 'High' : 'Medium', title: `Maintenance requested — ${a.order.vehicleId}`, message: `${a.order.serviceType}${out ? ' · vehicle moved to Under Maintenance and blocked from dispatch.' : '.'}`, targetSection: 'maintenance' }, a.at),
+        activities: withAct(s, { category: 'Maintenance', title: `${a.order.id} created for ${a.order.vehicleId}`, detail: a.order.serviceType, entityId: a.order.id }, a.at),
+      };
+    }
+    case 'COMPLETE_MAINTENANCE': {
+      const order = s.maintenanceOrders.find((m) => m.id === a.id);
+      if (!order) return s;
+      const key = MAINT_TO_CONDITION[order.category];
+      const stillCritical = s.maintenanceOrders.some((m) => m.id !== a.id && m.vehicleId === order.vehicleId && m.priority === 'Critical');
+      return {
+        ...s,
+        maintenanceOrders: s.maintenanceOrders.map((m) => (m.id === a.id ? { ...m, priority: 'Completed', finalCostUsd: a.payload.finalCostUsd, completedDate: a.payload.completedDate, beforeImageUrl: a.payload.beforeImageUrl ?? m.beforeImageUrl, afterImageUrl: a.payload.afterImageUrl ?? m.afterImageUrl } : m)),
+        repairTickets: s.repairTickets.map((t) => (t.vehicleId === order.vehicleId && t.component === order.category && !['Completed', 'Cancelled'].includes(t.status) ? { ...t, status: 'Completed', finalCostUsd: a.payload.finalCostUsd, completedDate: a.payload.completedDate } : t)),
+        vehicles: s.vehicles.map((v) =>
+          v.id === order.vehicleId
+            ? {
+                ...v,
+                status: v.status === 'Maintenance' && !stillCritical ? 'Available' : v.status,
+                lastMaintenanceDate: a.payload.completedDate,
+                conditions: a.payload.markSystemHealthy ? { ...v.conditions, [key]: 'Healthy' } : v.conditions,
+              }
+            : v
+        ),
+        notifications: withNote(s, { category: 'Maintenance', severity: 'Info', title: `Maintenance completed — ${order.vehicleId}`, message: `${order.serviceType} · final cost recorded.`, targetSection: 'maintenance' }, a.at),
+        activities: withAct(s, { category: 'Maintenance', title: `${order.id} completed`, detail: `${order.vehicleId} · ${order.serviceType}`, entityId: order.id }, a.at),
+      };
+    }
+    case 'ADD_REPAIR_TICKET':
+      return { ...s, repairTickets: [a.ticket, ...s.repairTickets] };
+    case 'UPDATE_REPAIR_TICKET': {
+      const key = MAINT_TO_CONDITION[a.ticket.component];
+      return {
+        ...s,
+        repairTickets: s.repairTickets.map((t) => (t.id === a.ticket.id ? a.ticket : t)),
+        vehicles: a.markSystemHealthy ? s.vehicles.map((v) => (v.id === a.ticket.vehicleId ? { ...v, conditions: { ...v.conditions, [key]: 'Healthy' } } : v)) : s.vehicles,
+      };
+    }
+
+    case 'RECORD_FUEL': {
+      const isElectric = a.tx.fuelType.includes('kWh');
+      const flagged = a.tx.flaggedAnomaly;
+      const next: FleetState = {
+        ...s,
+        fuelTransactions: [a.tx, ...s.fuelTransactions],
+        vehicles: s.vehicles.map((v) =>
+          v.id === a.tx.vehicleId
+            ? { ...v, odometerMiles: Math.max(v.odometerMiles, a.tx.odometerMiles ?? 0), lastFuelDate: a.tx.date, fuelOrBatteryPct: Math.min(100, Math.max(v.fuelOrBatteryPct, isElectric ? v.fuelOrBatteryPct + 30 : 92)) }
+            : v
+        ),
+      };
+      return {
+        ...next,
+        notifications: flagged ? withNote(next, { category: 'Fuel & Billing', severity: 'Medium', title: `Fuel variance flagged on ${a.tx.vehicleId}`, message: `${a.tx.id}: efficiency below baseline.`, targetSection: 'fuel' }, a.at) : next.notifications,
+        activities: withAct(next, { category: 'Fuel', title: `${isElectric ? 'Charging' : 'Fuel'} recorded for ${a.tx.vehicleId}`, detail: `${a.tx.volumeUnits} ${a.tx.unitLabel} · ${a.tx.stationCity.split(' · ')[0]}`, entityId: a.tx.id }, a.at),
+      };
+    }
+    case 'UPDATE_FUEL':
+      return { ...s, fuelTransactions: s.fuelTransactions.map((t) => (t.id === a.tx.id ? a.tx : t)) };
+    case 'DELETE_FUEL':
+      return { ...s, fuelTransactions: s.fuelTransactions.filter((t) => t.id !== a.id) };
+
+    case 'REGISTER_HUB':
+      return {
+        ...s,
+        hubs: recomputeHubStats([...s.hubs, a.hub], s.hubVisits),
+        activities: withAct(s, { category: 'Hub', title: `Hub ${a.hub.code} registered`, detail: `${a.hub.name} · ${a.hub.city}`, entityId: a.hub.id }, a.at),
+      };
+    case 'HUB_ARRIVAL':
+      return {
+        ...s,
+        ...withHubStats(s, [a.visit, ...s.hubVisits]),
+        activities: withAct(s, { category: 'Hub', title: `${a.visit.vehicleId} arrived at ${hubCodeOf(s, a.visit.hubId)}`, detail: `${a.visit.reason} · slot ${a.visit.parkingSlot}`, entityId: a.visit.id }, a.at),
+      };
+    case 'HUB_DEPARTURE': {
+      const v = s.hubVisits.find((x) => x.id === a.visitId);
+      if (!v || v.departure) return s;
+      return {
+        ...s,
+        ...withHubStats(s, s.hubVisits.map((x) => (x.id === a.visitId ? { ...x, departure: a.at } : x))),
+        activities: withAct(s, { category: 'Hub', title: `${v.vehicleId} departed ${hubCodeOf(s, v.hubId)}`, detail: `Slot ${v.parkingSlot} released`, entityId: v.id }, a.at),
+      };
+    }
+
+    case 'PUSH_NOTIFICATION':
+      return { ...s, notifications: [a.notification, ...s.notifications] };
+    case 'MARK_NOTIFICATION_READ':
+      return { ...s, notifications: s.notifications.map((n) => (n.id === a.id ? { ...n, read: true } : n)) };
+    case 'MARK_ALL_NOTIFICATIONS_READ':
+      return { ...s, notifications: s.notifications.map((n) => ({ ...n, read: true })) };
+    case 'SET_ORG_SETTINGS':
+      return { ...s, orgSettings: a.value };
+    case 'SET_USER_PROFILE':
+      return { ...s, userProfile: a.value };
+    case 'SET_GENERAL_SETTINGS':
+      return { ...s, generalSettings: a.value };
+    default:
+      return s;
+  }
+}

@@ -28,7 +28,8 @@ import {
   Warehouse,
   Wrench,
 } from 'lucide-react';
-import { NavSection, ThemeMode, TimeframeOption } from '../types/routeiq';
+import { FleetRegion, NavSection, ThemeMode, TimeframeOption } from '../types/routeiq';
+import { GlobalSearch } from './GlobalSearch';
 
 interface DesktopShellProps {
   activeSection: NavSection;
@@ -37,8 +38,8 @@ interface DesktopShellProps {
   onSearchChange: (value: string) => void;
   timeframe: TimeframeOption;
   onTimeframeChange: (tf: TimeframeOption) => void;
-  selectedRegion: 'All' | 'West' | 'Midwest' | 'South' | 'Northeast';
-  onSelectRegion: (region: 'All' | 'West' | 'Midwest' | 'South' | 'Northeast') => void;
+  selectedRegion: 'All' | FleetRegion;
+  onSelectRegion: (region: 'All' | FleetRegion) => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
   unreadNotificationCount: number;
@@ -231,7 +232,7 @@ const PRIMARY_NAV_ITEMS: PrimaryNavItem[] = [
       {
         section: 'organization-settings',
         label: 'Organization Settings',
-        description: 'Fleet company profile, DOT/MC & SLA targets',
+        description: 'Fleet company profile, TIN, trade license & SLA targets',
         icon: Building2,
         iconColor: 'text-blue-600 dark:text-blue-400',
       },
@@ -265,42 +266,42 @@ const MODULE_META: Record<
   overview: {
     group: 'Operations',
     title: 'Command Overview',
-    subtitle: 'Live North American fleet status, KPIs, corridor map & operational trends',
+    subtitle: "Fleet-wide KPIs, live operations, costs, alerts and today's dispatch schedule",
   },
   'live-tracking': {
     group: 'Operations',
     title: 'Live Tracking',
-    subtitle: 'Real-time corridor telemetry, weather advisories & active vehicle pins',
+    subtitle: 'Simulated GPS positions, route progress & active vehicle pins across Ethiopia',
   },
   vehicles: {
     group: 'Operations',
     title: 'Vehicle Management',
-    subtitle: 'Tractors, refrigerated vans, electric units & asset availability',
+    subtitle: 'Trucks, vans, buses, electric units & asset availability',
   },
   drivers: {
     group: 'Operations',
     title: 'Driver Management',
-    subtitle: 'CDL roster, HOS remaining hours, safety scores & assignments',
+    subtitle: 'Driver roster, license status, safety scores & assignments',
   },
   deliveries: {
     group: 'Operations',
     title: 'Delivery Management',
-    subtitle: 'Enterprise customer shipments, cold-chain SLAs & delivery progress',
+    subtitle: 'Customer shipments, cold-chain SLAs & delivery progress',
   },
   dispatch: {
     group: 'Operations',
     title: 'Dispatch Management',
-    subtitle: 'Active corridor manifests, status resolution & CSV export',
+    subtitle: 'Trip manifests, status resolution & CSV export',
   },
   'route-planning': {
     group: 'Operations',
     title: 'Route Planning',
-    subtitle: 'Multi-stop corridor builder with transit, fuel & toll optimization',
+    subtitle: 'Multi-stop route builder with simulated distance, time & energy estimates',
   },
   maintenance: {
     group: 'Fleet Management',
     title: 'Maintenance Management',
-    subtitle: 'Preventive service schedules, shop bay orders & odometer intervals',
+    subtitle: 'Preventive service schedules, work orders & odometer intervals',
   },
   fuel: {
     group: 'Fleet Management',
@@ -311,37 +312,37 @@ const MODULE_META: Record<
   'vehicle-performance': {
     group: 'Fleet Management',
     title: 'Vehicle Performance',
-    subtitle: 'Fuel economy benchmarks, idle time ratios & safety event telemetry',
+    subtitle: 'Fuel economy benchmarks, idle time ratios & safety events',
   },
   hubs: {
     group: 'Fleet Management',
     title: 'Hubs & Depots',
-    subtitle: 'Regional distribution terminals, dock door occupancy & turnaround',
+    subtitle: 'Depots, service centers, charging facilities & parking occupancy',
   },
   analytics: {
     group: 'Intelligence',
     title: 'Analytics & Reports',
-    subtitle: 'Historical on-time delivery trends, corridor benchmarks & fleet mix',
+    subtitle: 'On-time delivery trends, corridor benchmarks & fleet mix',
   },
   'cost-management': {
     group: 'Intelligence',
     title: 'Cost Management',
-    subtitle: 'Operating expense budgets, cost-per-mile analysis & variance ledger',
+    subtitle: 'Operating expense budgets, cost-per-distance analysis & variance ledger',
   },
   'ai-intelligence': {
     group: 'Intelligence',
     title: 'AI Intelligence Assistant',
-    subtitle: 'Gemini-powered route diagnostics, delay mitigation & fleet briefing',
+    subtitle: 'Route diagnostics, delay mitigation & fleet briefing',
   },
   notifications: {
     group: 'System',
     title: 'Notifications Center',
-    subtitle: 'Operational alerts, corridor advisories & maintenance reminders',
+    subtitle: 'Operational alerts, route advisories & maintenance reminders',
   },
   'organization-settings': {
     group: 'System',
     title: 'Organization Settings',
-    subtitle: 'Carrier registration, SLA thresholds & automated rerouting policy',
+    subtitle: 'Company registration, SLA thresholds & rerouting policy',
   },
   'user-profile': {
     group: 'System',
@@ -420,46 +421,28 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           <div className="flex items-center gap-2 text-xs rq-card-elevated px-2.5 py-1.5 rounded-lg">
             <Globe2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
             <select
-              aria-label="Corridor Region Filter"
+              aria-label="Region filter"
               value={selectedRegion}
               onChange={(e) =>
                 onSelectRegion(
-                  e.target.value as 'All' | 'West' | 'Midwest' | 'South' | 'Northeast'
+                  e.target.value as 'All' | FleetRegion
                 )
               }
               className="bg-transparent font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer pr-1"
             >
-              <option value="All" className="dark:bg-[#111827]">
-                All North America
-              </option>
-              <option value="West" className="dark:bg-[#111827]">
-                West Region
-              </option>
-              <option value="Midwest" className="dark:bg-[#111827]">
-                Midwest Region
-              </option>
-              <option value="South" className="dark:bg-[#111827]">
-                South Region
-              </option>
-              <option value="Northeast" className="dark:bg-[#111827]">
-                Northeast Region
-              </option>
+              <option value="All" className="dark:bg-[#111827]">All Ethiopia</option>
+              <option value="Central" className="dark:bg-[#111827]">Central (Addis Ababa, Oromia)</option>
+              <option value="East" className="dark:bg-[#111827]">East (Dire Dawa, Harar)</option>
+              <option value="South" className="dark:bg-[#111827]">South (Hawassa, Shashamane)</option>
+              <option value="West" className="dark:bg-[#111827]">West (Jimma, Gambela)</option>
+              <option value="North" className="dark:bg-[#111827]">North (Bahir Dar, Mekelle)</option>
             </select>
           </div>
         </div>
 
         {/* Center: Global Search + Timeframe Switch */}
         <div className="flex items-center gap-4 flex-1 max-w-2xl">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search routes, vehicles, registration #, drivers, deliveries, or hubs..."
-              className="w-full h-9 pl-9 pr-3 text-sm rq-input rounded-lg placeholder:text-slate-400 transition-colors"
-            />
-          </div>
+          <GlobalSearch value={searchQuery} onChange={onSearchChange} onNavigate={onSelectSection} />
 
           <div className="flex items-center rq-card-elevated p-1 rounded-lg shrink-0">
             {(['Today', '7 Days', '30 Days'] as const).map((tf) => (

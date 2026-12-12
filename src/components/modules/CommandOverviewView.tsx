@@ -1,43 +1,21 @@
-import React from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  DollarSign,
-  Fuel,
-  Package,
-  Truck,
-  Users,
-  Wrench,
-} from 'lucide-react';
-import {
-  CustomerDelivery,
-  DailyPerformancePoint,
-  FleetActivityItem,
-  FleetDriver,
-  FleetVehicle,
-  FreightRoute,
-  HubNode,
-  MaintenanceOrder,
-  NavSection,
-  RouteStatus,
-  TimeframeOption,
-} from '../../types/routeiq';
-import { CostAndEfficiencyChart, FleetCompositionPanel } from '../AnalyticsCharts';
+import React, { useMemo, useState } from 'react';
+import { Fuel, MapPinned, Package, RotateCcw, Send, Truck, UserPlus, Wrench } from 'lucide-react';
+import { FreightRoute, NavSection, RouteStatus, TimeframeOption } from '../../types/routeiq';
 import { DispatchTable } from '../DispatchTable';
 import { RouteInspectorPanel } from '../RouteInspectorPanel';
 import { RouteMapCanvas } from '../RouteMapCanvas';
+import { useFleet } from '../../store/fleetStore';
+import { TIMEFRAME_DAYS, computeKpis, costsInWindow, kmInWindow, liveOperations } from '../../store/selectors';
+import { ModuleHeader } from '../ui/ModuleHeader';
+import { Modal } from '../ui/Modal';
+import { GhostButton, PrimaryButton } from '../ui/Field';
+import { useToast } from '../ui/Toast';
+import { AlertsPanel, FinancialPanel, FleetHealthPanel, KpiCard, LiveOpsStrip, SchedulePanel } from './overview/OverviewPanels';
+import { QuickActionKey, QuickActionModal } from './overview/QuickActionForms';
 
 interface CommandOverviewViewProps {
+  /** Routes after the global region/search filter. */
   routes: FreightRoute[];
-  hubs: HubNode[];
-  vehicles: FleetVehicle[];
-  drivers: FleetDriver[];
-  deliveries: CustomerDelivery[];
-  maintenanceOrders: MaintenanceOrder[];
-  activities: FleetActivityItem[];
-  performanceData: DailyPerformancePoint[];
   timeframe: TimeframeOption;
   selectedRoute: FreightRoute | null;
   selectedHubId: string | null;
@@ -47,368 +25,104 @@ interface CommandOverviewViewProps {
   onNavigate: (section: NavSection) => void;
 }
 
+const QUICK_ACTIONS: Array<{ key: QuickActionKey; label: string; icon: React.ElementType; color: string }> = [
+  { key: 'vehicle', label: 'Register vehicle', icon: Truck, color: '#3B82F6' },
+  { key: 'driver', label: 'Add driver', icon: UserPlus, color: '#8B5CF6' },
+  { key: 'delivery', label: 'Create delivery', icon: Package, color: '#06B6D4' },
+  { key: 'dispatch', label: 'Create dispatch', icon: Send, color: '#10B981' },
+  { key: 'route', label: 'Plan route', icon: MapPinned, color: '#3B82F6' },
+  { key: 'fuel', label: 'Record fuel purchase', icon: Fuel, color: '#F59E0B' },
+  { key: 'maintenance', label: 'Create maintenance request', icon: Wrench, color: '#EF4444' },
+];
+
 export const CommandOverviewView: React.FC<CommandOverviewViewProps> = ({
-  routes,
-  hubs,
-  vehicles,
-  drivers,
-  deliveries,
-  maintenanceOrders,
-  activities,
-  performanceData,
-  timeframe,
-  selectedRoute,
-  selectedHubId,
-  onSelectRoute,
-  onSelectHub,
-  onUpdateRouteStatus,
-  onNavigate,
+  routes, timeframe, selectedRoute, selectedHubId, onSelectRoute, onSelectHub, onUpdateRouteStatus, onNavigate,
 }) => {
-  const activeDeliveries = deliveries.filter((d) => d.status !== 'Delivered').length;
-  const atRiskDeliveries = deliveries.filter((d) => d.status === 'At Risk').length;
-  const availableVehicles = vehicles.filter(
-    (v) => v.status === 'Available' || v.status === 'Charging'
-  ).length;
-  const inTransitVehicles = vehicles.filter((v) => v.status === 'In Transit').length;
-  const maintVehicles = vehicles.filter((v) => v.status === 'Maintenance').length;
-  const availableDrivers = drivers.filter((d) => d.status === 'Available').length;
-  const drivingDrivers = drivers.filter((d) => d.status === 'On Duty - Driving').length;
+  const { state, actions } = useFleet();
+  const toast = useToast();
+  const [quick, setQuick] = useState<QuickActionKey | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
 
-  const totalMiles = routes.reduce((acc, r) => acc + r.distanceMiles, 0);
-  const totalCost = routes.reduce((acc, r) => acc + r.fuelCostUsd + r.tollCostUsd, 0);
-  const avgCostPerMile = totalMiles > 0 ? totalCost / totalMiles : 1.84;
-  const latestOnTime =
-    performanceData[performanceData.length - 1]?.onTimeRate ?? 95.8;
+  const kpis = useMemo(() => computeKpis(state, timeframe), [state, timeframe]);
+  const financial = useMemo(() => {
+    const now = Date.now();
+    const w = { now, from: now - TIMEFRAME_DAYS[timeframe] * 86_400_000, to: now };
+    const c = costsInWindow(state, w);
+    const km = kmInWindow(state, w);
+    return { totals: c, costPerKmUsd: km > 0 ? c.total / km : 0 };
+  }, [state, timeframe]);
 
-  const upcomingMaint = maintenanceOrders.filter((m) => m.priority !== 'Completed');
+  const activeRoutes = useMemo(() => routes.filter((r) => r.status !== 'Completed'), [routes]);
+  const ops = liveOperations(state);
 
   return (
-    <div className="space-y-6">
-      {/* Row 1: 4-Column Fleet KPI Cards */}
-      <div className="grid grid-cols-4 gap-5">
-        <button
-          type="button"
-          onClick={() => onNavigate('deliveries')}
-          className="text-left rq-kpi-cyan hover:border-cyan-400/70 rounded-xl p-5 transition-all"
-        >
-          <div className="flex items-center justify-between mb-2.5">
-            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-              Active Deliveries
-            </span>
-            <div className="p-2 rounded-lg bg-cyan-500/15">
-              <Package className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-            </div>
-          </div>
-          <div className="flex items-baseline justify-between">
-            <span className="font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-white">
-              {activeDeliveries}
-            </span>
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              {atRiskDeliveries} at risk · {deliveries.length} total
-            </span>
-          </div>
+    <div className="space-y-6 rq-fade-in">
+      <ModuleHeader
+        eyebrow="Command overview"
+        title="Operational control center"
+        description="One live picture of vehicles, drivers, deliveries, costs and alerts. Every number comes from the shared fleet state, so actions here update all modules."
+        image="/src/assets/images/home_hero_fleet_1796933711127.jpg"
+        stats={[
+          { label: 'Vehicles', value: String(state.vehicles.length) },
+          { label: 'Active trips', value: String(ops.activeTrips) },
+          { label: 'In transit', value: String(ops.moving) },
+          { label: 'Hubs', value: String(state.hubs.length) },
+        ]}
+      >
+        <button type="button" onClick={() => setConfirmReset(true)} className="inline-flex items-center gap-1.5 text-[11px] font-medium px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-colors">
+          <RotateCcw className="w-3.5 h-3.5" />Reset demo data
         </button>
+      </ModuleHeader>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('vehicles')}
-          className="text-left rq-kpi-blue hover:border-blue-400/70 rounded-xl p-5 transition-all"
-        >
-          <div className="flex items-center justify-between mb-2.5">
-            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-              Vehicle Availability
-            </span>
-            <div className="p-2 rounded-lg bg-blue-500/15">
-              <Truck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            </div>
-          </div>
-          <div className="flex items-baseline justify-between">
-            <span className="font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-white">
-              {availableVehicles} / {vehicles.length}
-            </span>
-            <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-              {inTransitVehicles} active · {maintVehicles} in shop
-            </span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('drivers')}
-          className="text-left rq-kpi-purple hover:border-violet-400/70 rounded-xl p-5 transition-all"
-        >
-          <div className="flex items-center justify-between mb-2.5">
-            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-              Driver Availability
-            </span>
-            <div className="p-2 rounded-lg bg-violet-500/15">
-              <Users className="w-4 h-4 text-violet-600 dark:text-violet-400" />
-            </div>
-          </div>
-          <div className="flex items-baseline justify-between">
-            <span className="font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-white">
-              {availableDrivers} Ready
-            </span>
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              {drivingDrivers} driving · {drivers.length} roster
-            </span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('analytics')}
-          className="text-left rq-kpi-emerald hover:border-emerald-400/70 rounded-xl p-5 transition-all"
-        >
-          <div className="flex items-center justify-between mb-2.5">
-            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-              On-Time &amp; Cost / Mile
-            </span>
-            <div className="p-2 rounded-lg bg-emerald-500/15">
-              <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            </div>
-          </div>
-          <div className="flex items-baseline justify-between">
-            <span className="font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-white">
-              {latestOnTime.toFixed(1)}%
-            </span>
-            <span className="font-mono tabular-nums text-xs font-semibold text-blue-600 dark:text-cyan-400">
-              ${avgCostPerMile.toFixed(2)}/mi avg
-            </span>
-          </div>
-        </button>
-      </div>
-
-      {/* Row 2: Network Map Preview + Route Inspector */}
-      <div className="grid grid-cols-12 gap-6 items-stretch">
-        <div className="col-span-8">
-          <RouteMapCanvas
-            hubs={hubs}
-            routes={routes}
-            selectedRouteId={selectedRoute?.id ?? null}
-            onSelectRoute={onSelectRoute}
-            selectedHubId={selectedHubId}
-            onSelectHub={onSelectHub}
-            heightClass="h-[460px]"
-          />
-        </div>
-        <div className="col-span-4">
-          <RouteInspectorPanel
-            route={selectedRoute}
-            onUpdateStatus={onUpdateRouteStatus}
-            onFocusNetworkView={() => onNavigate('live-tracking')}
-          />
-        </div>
-      </div>
-
-      {/* Row 3: Delivery Performance & Operational Cost Trends + Fleet Status Distribution */}
-      <div className="grid grid-cols-12 gap-6 items-stretch">
-        <div className="col-span-8">
-          <CostAndEfficiencyChart data={performanceData} timeframe={timeframe} />
-        </div>
-        <div className="col-span-4">
-          <FleetCompositionPanel routes={routes} />
-        </div>
-      </div>
-
-      {/* Row 4: Fleet Status Distribution + Recent Fleet Activities + Upcoming Maintenance */}
-      <div className="grid grid-cols-12 gap-6 items-stretch">
-        {/* Fleet Status Distribution (4 cols) */}
-        <div className="col-span-4 rq-card rounded-xl p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <Activity className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                Fleet Status Distribution
-              </h3>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-              Live operational state across {vehicles.length} registered units
-            </p>
-
-            <div className="space-y-3.5">
-              {(
-                [
-                  {
-                    label: 'In Transit',
-                    count: vehicles.filter((v) => v.status === 'In Transit').length,
-                    color: 'bg-blue-500',
-                    text: 'text-blue-600 dark:text-blue-400',
-                  },
-                  {
-                    label: 'Available at Hub',
-                    count: vehicles.filter((v) => v.status === 'Available').length,
-                    color: 'bg-emerald-500',
-                    text: 'text-emerald-600 dark:text-emerald-400',
-                  },
-                  {
-                    label: 'EV Charging',
-                    count: vehicles.filter((v) => v.status === 'Charging').length,
-                    color: 'bg-cyan-500',
-                    text: 'text-cyan-600 dark:text-cyan-400',
-                  },
-                  {
-                    label: 'Maintenance Bay',
-                    count: vehicles.filter((v) => v.status === 'Maintenance').length,
-                    color: 'bg-rose-500',
-                    text: 'text-rose-600 dark:text-rose-400',
-                  },
-                ] as const
-              ).map((item) => {
-                const pct = Math.round(
-                  (item.count / Math.max(1, vehicles.length)) * 100
-                );
-                return (
-                  <div key={item.label}>
-                    <div className="flex items-center justify-between text-xs mb-1">
-                      <span className="font-medium text-slate-700 dark:text-slate-300">
-                        {item.label}
-                      </span>
-                      <span className={`font-mono tabular-nums font-semibold ${item.text}`}>
-                        {item.count} units ({pct}%)
-                      </span>
-                    </div>
-                    <div className="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${item.color}`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('vehicle-performance')}
-            className="mt-5 pt-3 border-t border-slate-200 dark:border-slate-700/80 text-xs font-medium text-blue-600 dark:text-cyan-400 hover:underline text-left"
-          >
-            Open Vehicle Performance Telemetry →
+      {/* F. Quick actions */}
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-1">Quick actions</span>
+        {QUICK_ACTIONS.map((a) => (
+          <button key={a.key} type="button" onClick={() => setQuick(a.key)} className="inline-flex items-center gap-2 text-xs font-medium px-3 py-2 rounded-lg rq-card-elevated text-slate-800 dark:text-slate-100 hover:border-blue-500/60 hover:-translate-y-px transition-all">
+            <a.icon className="w-3.5 h-3.5" style={{ color: a.color }} />{a.label}
           </button>
-        </div>
-
-        {/* Recent Fleet Activities (4 cols) */}
-        <div className="col-span-4 rq-card rounded-xl p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Recent Fleet Activities
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('notifications')}
-                className="text-xs font-medium text-blue-600 dark:text-cyan-400 hover:underline"
-              >
-                Alert Feed
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {activities.map((act) => (
-                <div
-                  key={act.id}
-                  className="flex items-start gap-3 pb-3 border-b border-slate-200 dark:border-slate-800 last:border-none last:pb-0"
-                >
-                  <div className="mt-0.5 shrink-0">
-                    {act.category === 'Alert' ? (
-                      <AlertTriangle className="w-4 h-4 text-rose-500" />
-                    ) : act.category === 'Fuel' ? (
-                      <Fuel className="w-4 h-4 text-lime-500" />
-                    ) : act.category === 'Maintenance' ? (
-                      <Wrench className="w-4 h-4 text-amber-500" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                        {act.title}
-                      </p>
-                      <span className="font-mono text-[10.5px] text-slate-400 shrink-0">
-                        {act.timestamp}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                      {act.detail}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* Upcoming Maintenance (4 cols) */}
-        <div className="col-span-4 rq-card rounded-xl p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <Wrench className="w-4 h-4 text-amber-500" />
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Upcoming Maintenance
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('maintenance')}
-                className="text-xs font-medium text-blue-600 dark:text-cyan-400 hover:underline"
-              >
-                Manage All
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {upcomingMaint.slice(0, 4).map((m) => (
-                <div
-                  key={m.id}
-                  className="p-3 rounded-lg rq-card-elevated flex items-start justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
-                        {m.vehicleId}
-                      </span>
-                      <span className="text-slate-400 dark:text-slate-600">·</span>
-                      <span className="font-mono text-[11px] text-cyan-600 dark:text-cyan-400">
-                        {m.hubCode}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-700 dark:text-slate-300 mt-0.5 truncate">
-                      {m.serviceType}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-                      {m.scheduledDate}
-                    </p>
-                  </div>
-                  <span
-                    className={`text-[11px] font-semibold shrink-0 ${
-                      m.priority === 'Critical' || m.priority === 'Overdue'
-                        ? 'text-rose-500'
-                        : 'text-amber-500'
-                    }`}
-                  >
-                    {m.priority}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        ))}
       </div>
 
-      {/* Row 5: Full-Width Active Fleet Dispatch Table */}
-      <DispatchTable
-        routes={routes}
-        selectedRouteId={selectedRoute?.id ?? null}
-        onSelectRoute={onSelectRoute}
-        onUpdateStatus={onUpdateRouteStatus}
-      />
+      {/* A. KPIs (two bands of seven) */}
+      <section aria-label="Key performance indicators" className="space-y-3">
+        <div className="grid grid-cols-7 gap-3">{kpis.slice(0, 7).map((k) => <KpiCard key={k.key} kpi={k} onNavigate={onNavigate} />)}</div>
+        <div className="grid grid-cols-7 gap-3">{kpis.slice(7).map((k) => <KpiCard key={k.key} kpi={k} onNavigate={onNavigate} />)}</div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">Comparison is against the previous {timeframe === 'Today' ? '24 hours' : timeframe.toLowerCase()}. Fleet-state history is a simulated baseline; costs and deliveries use recorded transactions.</p>
+      </section>
+
+      {/* C. Live operations */}
+      <section className="space-y-3" aria-label="Live operations">
+        <LiveOpsStrip onNavigate={onNavigate} />
+        <div className="grid grid-cols-12 gap-6 items-stretch">
+          <div className="col-span-9">
+            <RouteMapCanvas hubs={state.hubs} routes={routes} selectedRouteId={selectedRoute?.id ?? null} onSelectRoute={onSelectRoute} selectedHubId={selectedHubId} onSelectHub={onSelectHub} heightClass="h-[520px]" />
+          </div>
+          <div className="col-span-3"><RouteInspectorPanel route={selectedRoute} onUpdateStatus={onUpdateRouteStatus} onFocusNetworkView={() => onNavigate('live-tracking')} /></div>
+        </div>
+      </section>
+
+      {/* B + D */}
+      <div className="grid grid-cols-12 gap-6 items-stretch">
+        <div className="col-span-5"><FleetHealthPanel onNavigate={onNavigate} /></div>
+        <div className="col-span-7"><FinancialPanel timeframe={timeframe} costPerKmUsd={financial.costPerKmUsd} totals={financial.totals} /></div>
+      </div>
+
+      {/* E. Alerts */}
+      <AlertsPanel onNavigate={onNavigate} />
+
+      {/* F. Schedule */}
+      <SchedulePanel onSelectRoute={onSelectRoute} selectedRouteId={selectedRoute?.id ?? null} />
+
+      <DispatchTable routes={activeRoutes} selectedRouteId={selectedRoute?.id ?? null} onSelectRoute={onSelectRoute} onUpdateStatus={onUpdateRouteStatus} compact />
+
+      <QuickActionModal action={quick} onClose={() => setQuick(null)} />
+      {confirmReset && (
+        <Modal width="md" title="Reset demo data?" subtitle="Restores the original Ethiopian sample fleet." onClose={() => setConfirmReset(false)}
+          footer={<><GhostButton onClick={() => setConfirmReset(false)}>Keep current data</GhostButton><PrimaryButton className="!from-rose-600 !to-rose-500" onClick={() => { actions.resetDemo(); setConfirmReset(false); toast('success', 'Demo data restored.'); }}>Reset</PrimaryButton></>}>
+          <p className="text-sm text-slate-600 dark:text-slate-300">Everything you created or changed in this browser (vehicles, dispatches, fuel records…) will be replaced with the seeded sample data.</p>
+        </Modal>
+      )}
     </div>
   );
 };

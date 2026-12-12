@@ -660,13 +660,13 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
             onChange={(e) =>
               setForm({
                 ...form,
-                currency: e.target.value as 'USD' | 'CAD' | 'EUR',
+                currency: e.target.value as 'USD' | 'ETB' | 'EUR',
               })
             }
             className="w-full h-9 px-3 text-sm rq-input rounded-lg"
           >
             <option value="USD">USD ($)</option>
-            <option value="CAD">CAD ($)</option>
+            <option value="ETB">ETB (Br) — demo rate</option>
             <option value="EUR">EUR (€)</option>
           </select>
         </div>

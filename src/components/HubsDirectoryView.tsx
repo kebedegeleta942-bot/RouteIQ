@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
-  Anchor,
+  BatteryCharging,
+  ParkingSquare,
+  Wrench,
   Clock,
   Layers,
   Snowflake,
@@ -18,31 +20,16 @@ interface HubsDirectoryViewProps {
 
 function getCategoryVisual(category: HubCategory) {
   switch (category) {
-    case 'Port Terminal':
-      return {
-        icon: Anchor,
-        iconColor: 'text-sky-600 dark:text-sky-400',
-        iconBg: 'bg-sky-50 dark:bg-sky-950/60',
-      };
-    case 'Cold-Chain Hub':
-      return {
-        icon: Snowflake,
-        iconColor: 'text-teal-600 dark:text-teal-400',
-        iconBg: 'bg-teal-50 dark:bg-teal-950/60',
-      };
-    case 'Intermodal Rail':
-      return {
-        icon: Train,
-        iconColor: 'text-violet-600 dark:text-violet-400',
-        iconBg: 'bg-violet-50 dark:bg-violet-950/60',
-      };
-    case 'Regional Depot':
+    case 'Charging Station Facility':
+      return { icon: BatteryCharging, iconColor: 'text-emerald-600 dark:text-emerald-400', iconBg: 'bg-emerald-50 dark:bg-emerald-950/60' };
+    case 'Service & Maintenance Center':
+      return { icon: Wrench, iconColor: 'text-amber-600 dark:text-amber-400', iconBg: 'bg-amber-50 dark:bg-amber-950/60' };
+    case 'Vehicle Parking Facility':
+      return { icon: ParkingSquare, iconColor: 'text-slate-600 dark:text-slate-300', iconBg: 'bg-slate-100 dark:bg-slate-800' };
+    case 'Distribution Center':
+      return { icon: Warehouse, iconColor: 'text-violet-600 dark:text-violet-400', iconBg: 'bg-violet-50 dark:bg-violet-950/60' };
     default:
-      return {
-        icon: Warehouse,
-        iconColor: 'text-blue-600 dark:text-blue-400',
-        iconBg: 'bg-blue-50 dark:bg-blue-950/60',
-      };
+      return { icon: Warehouse, iconColor: 'text-blue-600 dark:text-blue-400', iconBg: 'bg-blue-50 dark:bg-blue-950/60' };
   }
 }
 
@@ -102,14 +89,14 @@ export const HubsDirectoryView: React.FC<HubsDirectoryViewProps> = ({
         <div className="rq-kpi-emerald rounded-xl p-5">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-              Daily Freight Volume
+              Visits Logged
             </span>
             <div className="p-1.5 rounded-md bg-emerald-500/15">
-              <Anchor className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <Warehouse className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             </div>
           </div>
           <p className="font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-white">
-            {totalThroughput.toLocaleString()} t
+            {totalThroughput.toLocaleString()}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Cross-docked &amp; intermodal tonnage
@@ -153,10 +140,12 @@ export const HubsDirectoryView: React.FC<HubsDirectoryViewProps> = ({
             {(
               [
                 'All',
+                'Main Depot',
                 'Regional Depot',
-                'Port Terminal',
-                'Cold-Chain Hub',
-                'Intermodal Rail',
+                'Distribution Center',
+                'Service & Maintenance Center',
+                'Charging Station Facility',
+                'Vehicle Parking Facility',
               ] as const
             ).map((cat) => (
               <button

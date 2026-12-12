@@ -1,0 +1,719 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react';
+import {
+  CustomerDelivery,
+  Dispatch,
+  DispatchPriority,
+  FleetDriver,
+  FleetVehicle,
+  FreightRoute,
+  FuelTransaction,
+  HubNode,
+  HubVisit,
+  MaintenanceOrder,
+  RepairTicket,
+  VehicleCategory,
+  VehicleConditionMap,
+} from '../types/routeiq';
+import { buildSeed } from '../data/seed';
+import {
+  DEFAULT_GENERAL_SETTINGS,
+  DEFAULT_ORG_SETTINGS,
+  DEFAULT_USER_PROFILE,
+} from '../data/mockLogisticsData';
+import { projectToMap } from '../data/ethiopia';
+import { ETB_PER_USD, kmToMiles, kgToLbs } from '../data/seed/helpers';
+import { Formatter, makeFormatter } from '../lib/format';
+import { FleetAction, FleetState, STATE_VERSION, fleetReducer } from './fleetReducer';
+import { buildDispatchRecord, buildRoute } from './builders';
+import { ValidationResult, nextId, nextParkingSlot, validateDispatch, vehicleCapacityKg } from './rules';
+
+const STORAGE_KEY = 'routeiq_state_v3';
+const LEGACY_KEYS = ['routeiq_routes_v2'];
+const DAY_MS = 86_400_000;
+
+export function createInitialState(now = new Date()): FleetState {
+  const seed = buildSeed(now);
+  return {
+    version: STATE_VERSION,
+    seededAt: now.toISOString(),
+    hubs: seed.hubs,
+    routes: seed.routes,
+    vehicles: seed.vehicles,
+    drivers: seed.drivers,
+    deliveries: seed.deliveries,
+    dispatches: seed.dispatches,
+    maintenanceOrders: seed.maintenanceOrders,
+    repairTickets: seed.repairTickets,
+    fuelTransactions: seed.fuelTransactions,
+    notifications: seed.notifications,
+    activities: seed.activities,
+    hubVisits: seed.hubVisits,
+    snapshots: seed.snapshots,
+    corridorMetrics: seed.corridorMetrics,
+    orgSettings: DEFAULT_ORG_SETTINGS,
+    userProfile: DEFAULT_USER_PROFILE,
+    generalSettings: DEFAULT_GENERAL_SETTINGS,
+  };
+}
+
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(T[\d:.]+Z)?$/;
+
+/** Shift every ISO date in a persisted state by whole days so demo data stays "current". */
+export function rebaseState<T>(value: T, days: number): T {
+  if (days === 0) return value;
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') {
+      const m = DATE_RE.exec(v);
+      if (!m) return v;
+      if (m[4]) return new Date(new Date(v).getTime() + days * DAY_MS).toISOString();
+      const t = Date.UTC(+m[1], +m[2] - 1, +m[3]) + days * DAY_MS;
+      return new Date(t).toISOString().slice(0, 10);
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, walk(x)]));
+    return v;
+  };
+  return walk(value) as T;
+}
+
+function loadState(): FleetState {
+  try {
+    LEGACY_KEYS.forEach((k) => localStorage.removeItem(k));
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as FleetState;
+      if (parsed.version === STATE_VERSION && Array.isArray(parsed.vehicles) && parsed.vehicles.length) {
+        const days = Math.floor((Date.now() - new Date(parsed.seededAt).getTime()) / DAY_MS);
+        const { seededAt, ...rest } = parsed;
+        const rebased = rebaseState(rest, days);
+        return { ...rebased, seededAt: new Date(new Date(seededAt).getTime() + days * DAY_MS).toISOString() };
+      }
+    }
+  } catch {
+    // fall through to a fresh seed
+  }
+  return createInitialState();
+}
+
+export type Result<T = unknown> = { ok: true; data?: T } | { ok: false; error: string; errors?: string[] };
+const fail = (error: string, errors?: string[]): Result<never> => ({ ok: false, error, errors });
+
+export interface VehicleInput {
+  registrationNumber: string;
+  manufacturer: string;
+  makeModel: string;
+  year: number;
+  category: VehicleCategory;
+  fuelType: FleetVehicle['fuelType'];
+  transmission: string;
+  vin: string;
+  odometerKm: number;
+  homeHubCode: string;
+  initialCondition: 'Excellent' | 'Good' | 'Requires inspection';
+  capacityKg?: number;
+  imageUrl?: string;
+  driverId?: string | null;
+}
+
+export interface DriverInput {
+  name: string;
+  phone: string;
+  licenseNumber: string;
+  licenseClass: string;
+  licenseExpiry: string;
+  homeHubCode: string;
+  endorsements: string;
+  vehicleId?: string | null;
+}
+
+export interface DeliveryInput {
+  customerName: string;
+  contactPhone: string;
+  originHubId: string;
+  destinationHubId: string;
+  packageName: string;
+  quantity: number;
+  weightKg: number;
+  temperature: string;
+  priority: CustomerDelivery['priority'];
+  slaAt: string;
+}
+
+export interface DispatchCreateInput {
+  deliveryIds: string[];
+  vehicleId: string;
+  driverId: string;
+  originHubId: string;
+  destinationHubId: string;
+  scheduledDeparture: string;
+  expectedArrival: string;
+  priority: DispatchPriority;
+  instructions?: string;
+}
+
+export interface RoutePlanInput {
+  vehicleId: string;
+  driverId: string;
+  stopHubIds: string[];
+  departure: string;
+  cargo?: string;
+}
+
+export interface MaintenanceInput {
+  vehicleId: string;
+  category: MaintenanceOrder['category'];
+  serviceType: string;
+  problem: string;
+  priority: 'Critical' | 'Scheduled';
+  scheduledDate: string;
+  technician: string;
+  estimatedCostUsd: number;
+  parts: string[];
+  takeOutOfService: boolean;
+}
+
+export interface FuelInput {
+  vehicleId: string;
+  driverId?: string | null;
+  fuelType: FuelTransaction['fuelType'];
+  quantity: number;
+  unitPriceUsd: number;
+  station: string;
+  odometerKm: number;
+  date: string;
+  paymentMethod: NonNullable<FuelTransaction['paymentMethod']>;
+}
+
+export interface HubArrivalInput {
+  hubId: string;
+  vehicleId: string;
+  driverId?: string | null;
+  reason: string;
+  notes?: string;
+}
+
+export interface HubInput {
+  name: string;
+  city: string;
+  state: string;
+  category: HubNode['category'];
+  lat: number;
+  lng: number;
+  manager: string;
+  phone: string;
+  hours: string;
+  parkingCapacity: number;
+}
+
+export interface FleetActions {
+  registerVehicle: (input: VehicleInput) => Result<FleetVehicle>;
+  addDriver: (input: DriverInput) => Result<FleetDriver>;
+  assignDriver: (vehicleId: string, driverId: string | null) => Result;
+  createDelivery: (input: DeliveryInput) => Result<CustomerDelivery>;
+  validateDispatchInput: (input: DispatchCreateInput) => ValidationResult;
+  createDispatch: (input: DispatchCreateInput) => Result<Dispatch>;
+  approveDispatch: (id: string) => Result;
+  startTrip: (id: string) => Result;
+  pauseTrip: (id: string) => Result;
+  resumeTrip: (id: string) => Result;
+  advanceTrip: (id: string, pct: number) => Result;
+  completeTrip: (id: string) => Result;
+  cancelDispatch: (id: string) => Result;
+  recordDelay: (id: string, reason: string) => Result;
+  planRoute: (input: RoutePlanInput) => Result<FreightRoute>;
+  createMaintenance: (input: MaintenanceInput) => Result<MaintenanceOrder>;
+  completeMaintenance: (
+    id: string,
+    payload: { finalCostUsd: number; completedDate: string; beforeImageUrl?: string; afterImageUrl?: string; markSystemHealthy: boolean }
+  ) => Result;
+  recordFuel: (input: FuelInput) => Result<FuelTransaction>;
+  recordHubArrival: (input: HubArrivalInput) => Result<HubVisit>;
+  recordHubDeparture: (visitId: string) => Result;
+  registerHub: (input: HubInput) => Result<HubNode>;
+  resetDemo: () => void;
+}
+
+interface FleetContextValue {
+  state: FleetState;
+  dispatch: React.Dispatch<FleetAction>;
+  actions: FleetActions;
+  fmt: Formatter;
+}
+
+const FleetContext = createContext<FleetContextValue | null>(null);
+
+const defaultConditions = (tier: VehicleInput['initialCondition']): VehicleConditionMap => ({
+  engine: 'Healthy',
+  tires: tier === 'Requires inspection' ? 'Needs attention' : 'Healthy',
+  brakes: tier === 'Requires inspection' ? 'Needs attention' : 'Healthy',
+  battery: 'Healthy',
+  transmission: tier === 'Good' ? 'Needs attention' : 'Healthy',
+  cooling: 'Healthy',
+  suspension: 'Healthy',
+});
+
+const PREFIX_BY_CATEGORY: Record<VehicleCategory, string> = {
+  'Heavy-duty trucks': 'TRK',
+  'Cargo trucks': 'CGO',
+  'Refrigerated trucks': 'RFR',
+  'Delivery vans': 'VAN',
+  'Pickup trucks': 'PKP',
+  SUVs: 'SUV',
+  Sedans: 'SDN',
+  Buses: 'BUS',
+  'Tanker trucks': 'TNK',
+};
+
+export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [state, dispatch] = useReducer(fleetReducer, undefined, loadState);
+  const ref = useRef(state);
+  ref.current = state;
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {
+        // storage unavailable or full — demo continues in memory
+      }
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [state]);
+
+  const actions = useMemo<FleetActions>(() => {
+    const nowIso = () => new Date().toISOString();
+    const s = () => ref.current;
+
+    return {
+      registerVehicle: (i) => {
+        const st = s();
+        const errs: string[] = [];
+        if (!i.registrationNumber.trim()) errs.push('Registration number is required.');
+        if (st.vehicles.some((v) => v.registrationNumber.toLowerCase() === i.registrationNumber.trim().toLowerCase())) errs.push('A vehicle with this registration number already exists.');
+        if (!i.manufacturer.trim() || !i.makeModel.trim()) errs.push('Manufacturer and model are required.');
+        if (i.year < 1990 || i.year > new Date().getFullYear() + 1) errs.push('Enter a valid manufacturing year.');
+        if (i.vin.trim().length < 6) errs.push('VIN / chassis number must have at least 6 characters.');
+        if (i.driverId && !st.drivers.find((d) => d.id === i.driverId)) errs.push('Selected driver was not found.');
+        if (errs.length) return fail(errs[0], errs);
+        const isEv = i.fuelType === 'Electric';
+        const prefix = isEv ? 'EV' : PREFIX_BY_CATEGORY[i.category];
+        const id = nextId(`${prefix}-`, st.vehicles.map((v) => v.id), 100 + Math.floor(Math.random() * 50));
+        const driver = i.driverId ? st.drivers.find((d) => d.id === i.driverId) : undefined;
+        const vehicle: FleetVehicle = {
+          id,
+          registrationNumber: i.registrationNumber.trim().toUpperCase(),
+          vin: i.vin.trim().toUpperCase(),
+          manufacturer: i.manufacturer.trim(),
+          makeModel: i.makeModel.trim(),
+          year: i.year,
+          category: i.category,
+          vehicleType: isEv ? 'Electric Box' : i.category === 'Refrigerated trucks' ? 'Refrigerated Van' : i.category === 'Pickup trucks' || i.category === 'Cargo trucks' ? 'Flatbed Carrier' : 'Class 8 Tractor',
+          fuelType: i.fuelType,
+          transmission: i.transmission || 'Manual',
+          status: 'Available',
+          homeHubCode: i.homeHubCode,
+          currentRouteId: null,
+          driverName: null,
+          driverId: null,
+          odometerMiles: kmToMiles(i.odometerKm),
+          lastMaintenanceDate: nowIso().slice(0, 10),
+          fuelOrBatteryPct: 100,
+          avgMpgOrMpge: isEv ? 90 : 12,
+          idleTimePct: 0,
+          utilizationPct: 0,
+          harshEvents30d: 0,
+          nextServiceMiles: kmToMiles(10000),
+          customImageUrl: i.imageUrl,
+          conditions: defaultConditions(i.initialCondition),
+          assignedDriversHistory: [],
+          deliveryHistory: [],
+          capacityKg: i.capacityKg,
+          insuranceExpiry: new Date(Date.now() + 330 * DAY_MS).toISOString().slice(0, 10),
+          registrationExpiry: new Date(Date.now() + 350 * DAY_MS).toISOString().slice(0, 10),
+        };
+        dispatch({ type: 'REGISTER_VEHICLE', vehicle, at: nowIso() });
+        if (driver) dispatch({ type: 'ASSIGN_DRIVER', vehicleId: id, driverId: driver.id, at: nowIso() });
+        return { ok: true, data: vehicle };
+      },
+
+      addDriver: (i) => {
+        const st = s();
+        const errs: string[] = [];
+        if (!i.name.trim()) errs.push('Full name is required.');
+        if (!/^\+?[\d\s-]{7,}$/.test(i.phone.trim())) errs.push('Enter a valid phone number.');
+        if (!i.licenseNumber.trim()) errs.push('License number is required.');
+        else if (st.drivers.some((d) => d.licenseNumber?.toLowerCase() === i.licenseNumber.trim().toLowerCase())) errs.push('This license number is already registered.');
+        if (!i.licenseExpiry) errs.push('License expiry date is required.');
+        else if (new Date(i.licenseExpiry) < new Date()) errs.push('This license has already expired.');
+        if (errs.length) return fail(errs[0], errs);
+        const driver: FleetDriver = {
+          id: nextId('DRV-', st.drivers.map((d) => d.id), 100),
+          name: i.name.trim(),
+          licenseClass: i.licenseClass,
+          homeHubCode: i.homeHubCode,
+          status: 'Available',
+          assignedVehicleId: null,
+          activeRouteId: null,
+          hosRemainingHours: 11,
+          safetyScore: 90,
+          onTimePct: 95,
+          milesDriven30d: 0,
+          phone: i.phone.trim(),
+          endorsements: i.endorsements.trim() || 'None recorded',
+          licenseNumber: i.licenseNumber.trim(),
+          licenseExpiry: i.licenseExpiry,
+          hireDate: nowIso().slice(0, 10),
+          completedTrips: 0,
+          completedDeliveries: 0,
+        };
+        dispatch({ type: 'ADD_DRIVER', driver, at: nowIso() });
+        if (i.vehicleId) dispatch({ type: 'ASSIGN_DRIVER', vehicleId: i.vehicleId, driverId: driver.id, at: nowIso() });
+        return { ok: true, data: driver };
+      },
+
+      assignDriver: (vehicleId, driverId) => {
+        const st = s();
+        if (!st.vehicles.some((v) => v.id === vehicleId)) return fail('Vehicle not found.');
+        if (driverId && !st.drivers.some((d) => d.id === driverId)) return fail('Driver not found.');
+        dispatch({ type: 'ASSIGN_DRIVER', vehicleId, driverId, at: nowIso() });
+        return { ok: true };
+      },
+
+      createDelivery: (i) => {
+        const st = s();
+        const errs: string[] = [];
+        if (!i.customerName.trim()) errs.push('Customer name is required.');
+        if (!i.packageName.trim()) errs.push('Package description is required.');
+        if (!(i.weightKg > 0)) errs.push('Weight must be greater than zero.');
+        if (!(i.quantity > 0)) errs.push('Quantity must be at least 1.');
+        if (!i.originHubId || !i.destinationHubId) errs.push('Select pickup and destination hubs.');
+        else if (i.originHubId === i.destinationHubId) errs.push('Pickup and destination must differ.');
+        if (!i.slaAt) errs.push('Choose a delivery deadline.');
+        if (errs.length) return fail(errs[0], errs);
+        const origin = st.hubs.find((h) => h.id === i.originHubId)!;
+        const dest = st.hubs.find((h) => h.id === i.destinationHubId)!;
+        const sla = new Date(i.slaAt);
+        const delivery: CustomerDelivery = {
+          id: nextId('DEL-', st.deliveries.map((d) => d.id), 9040),
+          trackingNumber: `RQ-${Math.floor(80000 + Math.random() * 19999)}-ET`,
+          customerName: i.customerName.trim(),
+          routeId: '',
+          originCity: origin.city,
+          destinationCity: dest.city,
+          cargoSummary: `${i.packageName.trim()} (${i.quantity} units)`,
+          weightLbs: kgToLbs(i.weightKg),
+          tempRequirement: i.temperature.trim() || 'Ambient',
+          slaWindow: `${sla.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${sla.toTimeString().slice(0, 5)}`,
+          status: 'Pending',
+          priority: i.priority,
+          dispatchId: '',
+          createdAt: nowIso(),
+          quantity: i.quantity,
+          contactPhone: i.contactPhone,
+          originHubId: origin.id,
+          destinationHubId: dest.id,
+        };
+        dispatch({ type: 'CREATE_DELIVERY', delivery, at: nowIso() });
+        return { ok: true, data: delivery };
+      },
+
+      validateDispatchInput: (i) => validateDispatch(s(), i),
+
+      createDispatch: (i) => {
+        const st = s();
+        const v = validateDispatch(st, i);
+        if (v.errors.length) return fail(v.errors[0], v.errors);
+        const vehicle = st.vehicles.find((x) => x.id === i.vehicleId)!;
+        const driver = st.drivers.find((x) => x.id === i.driverId)!;
+        const deliveries = i.deliveryIds.map((id) => st.deliveries.find((d) => d.id === id)!);
+        const dispatchId = nextId('DSP-', st.dispatches.map((d) => d.id), 2400);
+        const routeId = nextId('RT-', st.routes.map((r) => r.id), 4091);
+        const route = buildRoute({
+          routeId,
+          vehicle,
+          driver,
+          hubs: st.hubs,
+          stopHubIds: [i.originHubId, i.destinationHubId],
+          departure: new Date(i.scheduledDeparture),
+          status: 'Scheduled',
+          dispatchId,
+          cargo: deliveries[0]?.cargoSummary.split(' (')[0],
+          loadFactorPct: Math.min(99, Math.round((deliveries.reduce((sum, d) => sum + d.weightLbs / 2.20462, 0) / Math.max(1, vehicleCapacityKg(vehicle))) * 100)),
+        });
+        const dispatchRec = buildDispatchRecord({
+          id: dispatchId,
+          reference: `DSP-2026-${dispatchId.slice(4).padStart(4, '0')}`,
+          route,
+          deliveries,
+          vehicle,
+          driver,
+          originHubId: i.originHubId,
+          destinationHubId: i.destinationHubId,
+          priority: i.priority,
+          departure: new Date(i.scheduledDeparture).toISOString(),
+          arrival: new Date(i.expectedArrival).toISOString(),
+          instructions: i.instructions,
+          createdAt: nowIso(),
+        });
+        dispatch({ type: 'CREATE_DISPATCH', dispatch: dispatchRec, route, at: nowIso() });
+        return { ok: true, data: dispatchRec };
+      },
+
+      approveDispatch: (id) => {
+        dispatch({ type: 'APPROVE_DISPATCH', id, at: nowIso() });
+        return { ok: true };
+      },
+      startTrip: (id) => {
+        const d = s().dispatches.find((x) => x.id === id);
+        if (!d) return fail('Dispatch not found.');
+        if (!['Pending', 'Approved'].includes(d.status)) return fail(`${d.reference} is ${d.status} and cannot be started.`);
+        const veh = s().vehicles.find((x) => x.id === d.vehicleId);
+        const drv = s().drivers.find((x) => x.id === d.driverId);
+        if (veh?.status !== 'Available') return fail(`${d.vehicleId} is ${veh?.status ?? 'unavailable'} and cannot start a trip.`);
+        if (drv?.status !== 'Available') return fail(`${drv?.name ?? d.driverId} is ${drv?.status ?? 'unavailable'} and cannot start a trip.`);
+        dispatch({ type: 'START_TRIP', id, at: nowIso() });
+        return { ok: true };
+      },
+      pauseTrip: (id) => {
+        dispatch({ type: 'PAUSE_TRIP', id, at: nowIso() });
+        return { ok: true };
+      },
+      resumeTrip: (id) => {
+        dispatch({ type: 'RESUME_TRIP', id, at: nowIso() });
+        return { ok: true };
+      },
+      advanceTrip: (id, pct) => {
+        dispatch({ type: 'ADVANCE_TRIP', id, pct });
+        return { ok: true };
+      },
+      completeTrip: (id) => {
+        const d = s().dispatches.find((x) => x.id === id);
+        if (!d) return fail('Dispatch not found.');
+        if (!['In Progress', 'Paused', 'Delayed'].includes(d.status)) return fail(`${d.reference} is ${d.status} and cannot be completed.`);
+        const planned = (new Date(d.expectedArrival).getTime() - new Date(d.scheduledDeparture).getTime()) / 3_600_000;
+        const elapsed = d.startedAt ? (Date.now() - new Date(d.startedAt).getTime()) / 3_600_000 : planned;
+        // Simulated: actual distance ±4% of plan; duration = elapsed time floored at 85% of plan.
+        const actualKm = Math.round(d.plannedDistanceKm * (0.98 + Math.random() * 0.06));
+        const actualHours = Math.max(elapsed, planned * 0.85);
+        dispatch({ type: 'COMPLETE_TRIP', id, at: nowIso(), actualKm, actualHours });
+        return { ok: true };
+      },
+      cancelDispatch: (id) => {
+        dispatch({ type: 'CANCEL_DISPATCH', id, at: nowIso() });
+        return { ok: true };
+      },
+      recordDelay: (id, reason) => {
+        if (!reason.trim()) return fail('Enter a delay reason.');
+        dispatch({ type: 'RECORD_DELAY', id, reason: reason.trim(), at: nowIso() });
+        return { ok: true };
+      },
+
+      planRoute: (i) => {
+        const st = s();
+        const vehicle = st.vehicles.find((v) => v.id === i.vehicleId);
+        const driver = st.drivers.find((d) => d.id === i.driverId);
+        const errs: string[] = [];
+        if (!vehicle) errs.push('Select a vehicle.');
+        if (!driver) errs.push('Select a driver.');
+        if (i.stopHubIds.length < 2) errs.push('A route needs an origin and at least one destination.');
+        if (new Set(i.stopHubIds).size !== i.stopHubIds.length) errs.push('Each stop can only appear once in a route.');
+        if (!i.departure) errs.push('Set a departure time.');
+        if (vehicle && vehicle.status === 'Maintenance') errs.push(`${vehicle.id} is under maintenance.`);
+        if (errs.length) return fail(errs[0], errs);
+        const route = buildRoute({
+          routeId: nextId('RT-', st.routes.map((r) => r.id), 4091),
+          vehicle: vehicle!,
+          driver: driver!,
+          hubs: st.hubs,
+          stopHubIds: i.stopHubIds,
+          departure: new Date(i.departure),
+          status: 'Scheduled',
+          cargo: i.cargo,
+        });
+        dispatch({ type: 'CREATE_ROUTE', route, at: nowIso() });
+        return { ok: true, data: route };
+      },
+
+      createMaintenance: (i) => {
+        const st = s();
+        const vehicle = st.vehicles.find((v) => v.id === i.vehicleId);
+        const errs: string[] = [];
+        if (!vehicle) errs.push('Select a vehicle.');
+        if (!i.serviceType.trim()) errs.push('Describe the service required.');
+        if (!i.problem.trim()) errs.push('Describe the reported problem.');
+        if (!(i.estimatedCostUsd >= 0)) errs.push('Estimated cost must be zero or more.');
+        if (vehicle?.status === 'In Transit' && i.takeOutOfService) errs.push(`${vehicle.id} is on an active trip — schedule the work instead of taking it out of service now.`);
+        if (errs.length) return fail(errs[0], errs);
+        const hub = vehicle!.category === 'Heavy-duty trucks' || vehicle!.category === 'Tanker trucks' ? 'BSH-04' : vehicle!.homeHubCode;
+        const order: MaintenanceOrder = {
+          id: nextId('MNT-', st.maintenanceOrders.map((m) => m.id), 3100),
+          vehicleId: vehicle!.id,
+          vehicleModel: `${vehicle!.manufacturer} ${vehicle!.makeModel}`,
+          registrationNumber: vehicle!.registrationNumber,
+          category: i.category,
+          serviceType: i.serviceType.trim(),
+          description: `${i.serviceType.trim()}. Manually entered request.`,
+          identifiedProblem: i.problem.trim(),
+          recommendedRepair: 'To be confirmed at inspection.',
+          requiredParts: i.parts,
+          hubCode: hub,
+          scheduledDate: i.scheduledDate,
+          nextServiceDate: new Date(new Date(i.scheduledDate).getTime() + 120 * DAY_MS).toISOString().slice(0, 10),
+          odometerAtService: Math.round(vehicle!.odometerMiles),
+          estimatedCostUsd: i.estimatedCostUsd,
+          priority: i.priority,
+          technician: i.technician,
+        };
+        const ticket: RepairTicket | undefined =
+          i.priority === 'Critical'
+            ? {
+                id: nextId('RPR-', st.repairTickets.map((t) => t.id), 500),
+                vehicleId: vehicle!.id,
+                vehicleModel: order.vehicleModel,
+                component: i.category,
+                problemDescription: i.problem.trim(),
+                priority: 'Critical',
+                status: 'Reported',
+                technician: i.technician,
+                requiredParts: i.parts,
+                estimatedCostUsd: i.estimatedCostUsd,
+                reportedDate: new Date().toISOString().slice(0, 10),
+              }
+            : undefined;
+        dispatch({ type: 'CREATE_MAINTENANCE', order, ticket, takeOutOfService: i.takeOutOfService, at: nowIso() });
+        return { ok: true, data: order };
+      },
+
+      completeMaintenance: (id, payload) => {
+        if (!s().maintenanceOrders.some((m) => m.id === id)) return fail('Work order not found.');
+        dispatch({ type: 'COMPLETE_MAINTENANCE', id, payload, at: nowIso() });
+        return { ok: true };
+      },
+
+      recordFuel: (i) => {
+        const st = s();
+        const vehicle = st.vehicles.find((v) => v.id === i.vehicleId);
+        const errs: string[] = [];
+        if (!vehicle) errs.push('Select a vehicle.');
+        if (!(i.quantity > 0)) errs.push('Quantity must be greater than zero.');
+        if (!(i.unitPriceUsd > 0)) errs.push('Unit price must be greater than zero.');
+        if (!i.station.trim()) errs.push('Enter the fuel station or charging location.');
+        const electric = i.fuelType.includes('kWh');
+        if (vehicle) {
+          if (electric && !['Electric', 'Hybrid'].includes(vehicle.fuelType)) errs.push(`${vehicle.id} is not an electric or hybrid vehicle.`);
+          if (!electric && vehicle.fuelType === 'Electric') errs.push(`${vehicle.id} is electric and cannot take liquid fuel.`);
+        }
+        if (errs.length) return fail(errs[0], errs);
+        const driver = i.driverId ? st.drivers.find((d) => d.id === i.driverId) : st.drivers.find((d) => d.id === vehicle!.driverId);
+        const km = vehicle!.avgMpgOrMpge;
+        const total = Number((i.quantity * i.unitPriceUsd).toFixed(2));
+        const tx: FuelTransaction = {
+          id: nextId('FUL-', st.fuelTransactions.map((t) => t.id), 7600),
+          vehicleId: vehicle!.id,
+          driverName: driver?.name ?? vehicle!.driverName ?? 'Unassigned',
+          stationCity: i.station.trim(),
+          fuelType: i.fuelType,
+          volumeUnits: i.quantity,
+          unitLabel: electric ? 'kWh' : 'L',
+          litersQuantity: electric ? undefined : i.quantity,
+          unitPriceUsd: i.unitPriceUsd,
+          totalCostUsd: total,
+          efficiencyMpg: km,
+          odometerMiles: kmToMiles(i.odometerKm),
+          date: i.date,
+          paymentMethod: i.paymentMethod,
+          energyCategory: vehicle!.fuelType === 'Hybrid' ? (electric ? 'Hybrid Electric' : 'Hybrid Fuel') : electric ? 'Electricity' : 'Fuel',
+          timestamp: `Today · ${new Date().toTimeString().slice(0, 5)}`,
+        };
+        dispatch({ type: 'RECORD_FUEL', tx, at: nowIso() });
+        return { ok: true, data: tx };
+      },
+
+      recordHubArrival: (i) => {
+        const st = s();
+        const hub = st.hubs.find((h) => h.id === i.hubId);
+        const vehicle = st.vehicles.find((v) => v.id === i.vehicleId);
+        if (!hub || !vehicle) return fail('Select a hub and a vehicle.');
+        if (vehicle.status === 'In Transit') return fail(`${vehicle.id} is on an active trip.`);
+        const open = st.hubVisits.find((v) => v.vehicleId === i.vehicleId && !v.departure);
+        if (open) return fail(`${vehicle.id} is already parked at ${st.hubs.find((h) => h.id === open.hubId)?.code ?? 'another hub'} — record its departure first.`);
+        const used = st.hubVisits.filter((v) => v.hubId === hub.id && !v.departure).length;
+        if (used >= (hub.parkingCapacity ?? 0)) return fail(`${hub.code} parking is full (${used}/${hub.parkingCapacity}).`);
+        const visit: HubVisit = {
+          id: nextId('HV-', st.hubVisits.map((v) => v.id), 800),
+          hubId: hub.id,
+          vehicleId: vehicle.id,
+          driverId: i.driverId ?? vehicle.driverId ?? null,
+          arrival: nowIso(),
+          parkingSlot: nextParkingSlot(st.hubVisits, hub.id),
+          reason: i.reason,
+          notes: i.notes,
+        };
+        dispatch({ type: 'HUB_ARRIVAL', visit, at: nowIso() });
+        return { ok: true, data: visit };
+      },
+      recordHubDeparture: (visitId) => {
+        dispatch({ type: 'HUB_DEPARTURE', visitId, at: nowIso() });
+        return { ok: true };
+      },
+      registerHub: (i) => {
+        const st = s();
+        const errs: string[] = [];
+        if (!i.name.trim()) errs.push('Hub name is required.');
+        if (!i.city.trim()) errs.push('City is required.');
+        if (!(i.parkingCapacity > 0)) errs.push('Capacity must be greater than zero.');
+        if (i.lat < 3 || i.lat > 15 || i.lng < 32 || i.lng > 48) errs.push('Coordinates must fall within Ethiopia (lat 3–15, lng 32–48).');
+        if (errs.length) return fail(errs[0], errs);
+        const n = st.hubs.length + 1;
+        const code = `${i.city.slice(0, 3).toUpperCase()}-${String(n).padStart(2, '0')}`;
+        const { x, y } = projectToMap(i.lat, i.lng);
+        const hub: HubNode = {
+          id: `hub-${code.toLowerCase()}`,
+          code,
+          name: i.name.trim(),
+          city: i.city.trim(),
+          state: i.state.trim() || i.city.trim(),
+          category: i.category,
+          region: i.lng > 40.5 ? 'East' : i.lat > 10.8 ? 'North' : i.lat < 7.8 && i.lng < 37.5 ? 'West' : i.lat < 7.8 ? 'South' : 'Central',
+          x,
+          y,
+          lat: i.lat,
+          lng: i.lng,
+          dockDoors: Math.max(2, Math.round(i.parkingCapacity / 3)),
+          activeDocks: 0,
+          throughputTons: 0,
+          turnaroundMinutes: 40,
+          utilizationPct: 0,
+          manager: i.manager.trim() || 'Unassigned',
+          parkingCapacity: i.parkingCapacity,
+          contactPhone: i.phone,
+          operatingHours: i.hours,
+          services: [],
+          chargingPorts: 0,
+        };
+        dispatch({ type: 'REGISTER_HUB', hub, at: nowIso() });
+        return { ok: true, data: hub };
+      },
+
+      resetDemo: () => dispatch({ type: 'REPLACE_STATE', state: createInitialState() }),
+    };
+  }, []);
+
+  const fmt = useMemo(() => makeFormatter(state.generalSettings), [state.generalSettings]);
+  const value = useMemo(() => ({ state, dispatch, actions, fmt }), [state, actions, fmt]);
+  return <FleetContext.Provider value={value}>{children}</FleetContext.Provider>;
+};
+
+export function useFleet(): FleetContextValue {
+  const ctx = useContext(FleetContext);
+  if (!ctx) throw new Error('useFleet must be used inside <FleetProvider>');
+  return ctx;
+}
+
+export const useFormatter = () => useFleet().fmt;
+export { ETB_PER_USD };
+export const useStableCallback = <T extends (...a: never[]) => unknown>(fn: T): T => {
+  const r = useRef(fn);
+  r.current = fn;
+  return useCallback(((...a: never[]) => r.current(...a)) as T, []);
+};

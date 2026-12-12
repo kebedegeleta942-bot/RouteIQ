@@ -67,7 +67,7 @@ const CONDITION_SYSTEMS: Array<{
   { key: 'suspension', label: 'Suspension', maintCategory: 'Suspension & Steering', icon: Droplets },
 ];
 
-const HUB_CODES = ['CHI-01', 'LAX-04', 'DAL-05', 'ATL-06', 'NWK-01', 'SEA-01', 'OAK-02', 'DEN-03', 'MEM-02', 'MIA-08'];
+const HUB_CODES = ['AAA-01', 'AAK-02', 'ADM-03', 'BSH-04', 'MDJ-05', 'HAW-06', 'SHA-07', 'DIR-08', 'JIM-09', 'BHD-10', 'MEK-11', 'GON-12'];
 
 function getStatusBadgeClasses(status: VehicleOperationalStatus) {
   switch (status) {
