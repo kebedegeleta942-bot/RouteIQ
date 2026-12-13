@@ -28,6 +28,11 @@ import {
   DocumentSettings,
   InspectionRecord,
   VehicleLifecycle,
+  Incident,
+  TrainingRecord,
+  LeaveRecord,
+  DriverFeedback,
+  DriverEmployment,
 } from '../types/routeiq';
 import { recomputeHubStats } from '../data/seed';
 import { KM_PER_MILE } from '../data/seed/helpers';
@@ -59,6 +64,10 @@ export interface FleetState {
   ackedAlerts: Record<string, string>;
   documents: ComplianceDocument[];
   documentSettings: DocumentSettings;
+  incidents: Incident[];
+  training: TrainingRecord[];
+  leaves: LeaveRecord[];
+  driverFeedback: DriverFeedback[];
 }
 
 export const STATE_VERSION = 3;
@@ -82,6 +91,14 @@ export type FleetAction =
   | { type: 'UPDATE_VEHICLE_STATUS'; id: string; status: VehicleOperationalStatus }
   | { type: 'ADD_DRIVER'; driver: FleetDriver; at: string }
   | { type: 'UPDATE_DRIVER_STATUS'; id: string; status: DriverDutyStatus }
+  | { type: 'UPDATE_DRIVER'; id: string; patch: Partial<FleetDriver> }
+  | { type: 'SET_DRIVER_EMPLOYMENT'; id: string; employment: DriverEmployment; reason: string; at: string }
+  | { type: 'ADD_INCIDENT'; incident: Incident; at: string }
+  | { type: 'UPDATE_INCIDENT'; incident: Incident; at: string; activity?: string }
+  | { type: 'ADD_TRAINING'; record: TrainingRecord; at: string }
+  | { type: 'DELETE_TRAINING'; id: string }
+  | { type: 'ADD_LEAVE'; record: LeaveRecord; at: string }
+  | { type: 'CANCEL_LEAVE'; id: string; at: string }
   | { type: 'ASSIGN_DRIVER'; vehicleId: string; driverId: string | null; at: string }
   | { type: 'CREATE_DELIVERY'; delivery: CustomerDelivery; at: string }
   | { type: 'UPDATE_DELIVERY_STATUS'; id: string; status: DeliveryStatus; at: string }
@@ -573,6 +590,44 @@ export function fleetReducer(s: FleetState, a: FleetAction): FleetState {
         activities: withAct(s, { category: 'Fleet', title: `${v.id} inspection: ${a.inspection.result}`, detail: a.inspection.inspector, entityId: v.id }, a.at),
       };
     }
+
+    case 'UPDATE_DRIVER':
+      return { ...s, drivers: s.drivers.map((d) => (d.id === a.id ? { ...d, ...a.patch } : d)) };
+    case 'SET_DRIVER_EMPLOYMENT': {
+      const d = s.drivers.find((x) => x.id === a.id);
+      if (!d) return s;
+      const unassign = a.employment === 'Inactive' && d.assignedVehicleId;
+      return {
+        ...s,
+        drivers: s.drivers.map((x) => (x.id === a.id ? { ...x, employment: a.employment, employmentReason: a.employment === 'Active' ? undefined : a.reason, employmentAt: a.at, assignedVehicleId: unassign ? null : x.assignedVehicleId, status: a.employment === 'Active' ? x.status : x.activeRouteId ? x.status : 'Off Duty' } : x)),
+        vehicles: unassign ? s.vehicles.map((v) => (v.driverId === a.id ? { ...v, driverId: null, driverName: null } : v)) : s.vehicles,
+        activities: withAct(s, { category: 'Fleet', title: `${d.name} is now ${a.employment.toLowerCase()}`, detail: a.reason || 'Status restored', entityId: d.id }, a.at),
+      };
+    }
+    case 'ADD_INCIDENT': {
+      const inc = a.incident;
+      const hot = inc.severity === 'High' || inc.severity === 'Critical';
+      return {
+        ...s,
+        incidents: [inc, ...s.incidents],
+        notifications: hot ? withNote(s, { category: 'Safety', severity: inc.severity === 'Critical' ? 'High' : 'Medium', title: `${inc.severity} incident ${inc.id}${inc.vehicleId ? ` — ${inc.vehicleId}` : ''}`, message: `${inc.category}: ${inc.description.slice(0, 120)}`, targetSection: 'drivers' }, a.at) : s.notifications,
+        activities: withAct(s, { category: 'Safety', title: `Incident ${inc.id} reported`, detail: `${inc.category} · ${inc.severity}${inc.vehicleId ? ` · ${inc.vehicleId}` : ''}`, entityId: inc.id }, a.at),
+      };
+    }
+    case 'UPDATE_INCIDENT':
+      return {
+        ...s,
+        incidents: s.incidents.map((i) => (i.id === a.incident.id ? a.incident : i)),
+        activities: a.activity ? withAct(s, { category: 'Safety', title: `${a.incident.id}: ${a.activity}`, detail: `${a.incident.category} · ${a.incident.status}`, entityId: a.incident.id }, a.at) : s.activities,
+      };
+    case 'ADD_TRAINING':
+      return { ...s, training: [a.record, ...s.training], activities: withAct(s, { category: 'Fleet', title: `Training recorded: ${a.record.title}`, detail: s.drivers.find((d) => d.id === a.record.driverId)?.name ?? a.record.driverId, entityId: a.record.driverId }, a.at) };
+    case 'DELETE_TRAINING':
+      return { ...s, training: s.training.filter((t) => t.id !== a.id) };
+    case 'ADD_LEAVE':
+      return { ...s, leaves: [a.record, ...s.leaves], activities: withAct(s, { category: 'Fleet', title: `${a.record.type} scheduled`, detail: `${s.drivers.find((d) => d.id === a.record.driverId)?.name ?? a.record.driverId} · ${a.record.start} to ${a.record.end}`, entityId: a.record.driverId }, a.at) };
+    case 'CANCEL_LEAVE':
+      return { ...s, leaves: s.leaves.map((l) => (l.id === a.id ? { ...l, cancelled: true } : l)) };
 
     case 'PUSH_NOTIFICATION':
       return { ...s, notifications: [a.notification, ...s.notifications] };

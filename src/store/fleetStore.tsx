@@ -9,6 +9,16 @@ import {
   InspectionRecord,
   SosDemo,
   VehicleLifecycle,
+  Incident,
+  IncidentCategory,
+  IncidentSeverity,
+  IncidentStatus,
+  CorrectiveAction,
+  TrainingRecord,
+  TrainingCategory,
+  LeaveRecord,
+  LeaveType,
+  DriverEmployment,
   CustomerDelivery,
   Dispatch,
   DispatchPriority,
@@ -32,8 +42,10 @@ import {
 import { projectToMap } from '../data/ethiopia';
 import { ETB_PER_USD, kmToMiles, kgToLbs } from '../data/seed/helpers';
 import { buildGeofences } from '../data/seed/tracking';
+import { buildIncidents, buildTraining, buildLeaves, buildFeedback, enrichDrivers } from '../data/seed/safety';
 import { buildDocuments } from '../data/seed/documents';
 import { DEFAULT_DOCUMENT_SETTINGS, EXPIRING_CATEGORIES, ACCEPTED_MIME, MAX_FILE_KB } from '../lib/documents';
+import { NEXT_STATUS } from '../lib/safety';
 import { Formatter, makeFormatter } from '../lib/format';
 import { FleetAction, FleetState, STATE_VERSION, fleetReducer } from './fleetReducer';
 import { buildDispatchRecord, buildRoute } from './builders';
@@ -45,6 +57,9 @@ const DAY_MS = 86_400_000;
 
 export function createInitialState(now = new Date()): FleetState {
   const seed = buildSeed(now);
+  const enriched = enrichDrivers(seed.drivers, seed.vehicles, now);
+  seed.drivers = enriched.drivers;
+  seed.vehicles = enriched.vehicles;
   return {
     version: STATE_VERSION,
     seededAt: now.toISOString(),
@@ -70,6 +85,10 @@ export function createInitialState(now = new Date()): FleetState {
     ackedAlerts: {},
     documents: buildDocuments(seed.vehicles, seed.drivers, now),
     documentSettings: DEFAULT_DOCUMENT_SETTINGS,
+    incidents: buildIncidents(seed.vehicles, seed.drivers, seed.dispatches, seed.maintenanceOrders, now),
+    training: buildTraining(seed.drivers, now),
+    leaves: buildLeaves(seed.drivers, now),
+    driverFeedback: buildFeedback(seed.drivers, seed.deliveries, now),
   };
 }
 
@@ -103,8 +122,21 @@ function loadState(): FleetState {
         const days = Math.floor((Date.now() - new Date(parsed.seededAt).getTime()) / DAY_MS);
         const { seededAt, ...rest } = parsed;
         const rebased = rebaseState(rest, days);
-        const defaults = createInitialState(new Date(parsed.seededAt));
-        return { ...defaults, ...rebased, seededAt: new Date(new Date(seededAt).getTime() + days * DAY_MS).toISOString() };
+        const { seededAt: _ignored, ...defaultRest } = createInitialState(new Date(parsed.seededAt));
+        void _ignored;
+        // Slices added by newer updates come from a fresh seed, shifted by the same number of days.
+        const defaults = rebaseState(defaultRest, days);
+        const merged = { ...defaults, ...rebased } as Omit<FleetState, 'seededAt'>;
+        // Drivers saved by an older update lack profile fields: copy them from the matching seeded driver.
+        merged.drivers = merged.drivers.map((d) => {
+          if (d.employment) return d;
+          const seed = defaults.drivers.find((x) => x.id === d.id);
+          if (!seed) return d;
+          const idle = !d.activeRouteId && d.status === 'Available';
+          const employment = seed.employment === 'On Leave' && idle ? 'On Leave' : 'Active';
+          return { ...d, address: seed.address, email: seed.email, jobTitle: seed.jobTitle, employmentType: seed.employmentType, emergencyContactName: seed.emergencyContactName, emergencyContactPhone: seed.emergencyContactPhone, employment, employmentReason: employment === 'On Leave' ? seed.employmentReason : undefined, employmentAt: employment === 'On Leave' ? seed.employmentAt : undefined };
+        });
+        return { ...merged, seededAt: new Date(new Date(seededAt).getTime() + days * DAY_MS).toISOString() };
       }
     }
   } catch {
@@ -172,6 +204,45 @@ export interface DriverInput {
   homeHubCode: string;
   endorsements: string;
   vehicleId?: string | null;
+  address?: string;
+  email?: string;
+  jobTitle?: string;
+  employmentType?: FleetDriver['employmentType'];
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  photoUrl?: string;
+  hireDate?: string;
+  /** Optional scan of the driving license; the license record is created either way. */
+  licenseFile?: DocumentFile;
+}
+
+export type DriverProfilePatch = Partial<Pick<FleetDriver, 'name' | 'phone' | 'email' | 'address' | 'licenseNumber' | 'licenseClass' | 'homeHubCode' | 'endorsements' | 'jobTitle' | 'employmentType' | 'emergencyContactName' | 'emergencyContactPhone' | 'photoUrl' | 'hireDate'>>;
+
+export interface IncidentInput {
+  category: IncidentCategory;
+  severity: IncidentSeverity;
+  occurredAt: string;
+  location: string;
+  vehicleId?: string;
+  driverId?: string;
+  routeId?: string;
+  deliveryId?: string;
+  description: string;
+  reportedBy?: string;
+  source?: Incident['source'];
+  estimatedCostUsd?: number;
+  linkedWorkOrderId?: string;
+  evidence?: DocumentFile[];
+}
+
+export interface TrainingInput {
+  driverId: string;
+  title: string;
+  category: TrainingCategory;
+  provider: string;
+  completedAt: string;
+  expiresAt?: string;
+  notes?: string;
 }
 
 export interface DeliveryInput {
@@ -304,6 +375,19 @@ export interface FleetActions {
   setDocumentSettings: (value: DocumentSettings) => void;
   setVehicleLifecycle: (id: string, lifecycle: VehicleLifecycle, reason: string) => Result;
   recordInspection: (input: InspectionInput) => Result<InspectionRecord>;
+  updateDriver: (id: string, patch: DriverProfilePatch) => Result;
+  setDriverEmployment: (id: string, employment: DriverEmployment, reason: string) => Result;
+  reportIncident: (input: IncidentInput) => Result<Incident>;
+  advanceIncident: (id: string, to: IncidentStatus, note?: string) => Result;
+  updateIncident: (id: string, patch: Partial<Pick<Incident, 'investigator' | 'findings' | 'resolution' | 'estimatedCostUsd' | 'linkedWorkOrderId' | 'severity'>>) => Result;
+  addIncidentNote: (id: string, text: string) => Result;
+  addCorrectiveAction: (id: string, a: { description: string; owner: string; dueDate: string }) => Result;
+  toggleCorrectiveAction: (id: string, actionId: string) => Result;
+  addIncidentEvidence: (id: string, file: DocumentFile) => Result;
+  addTraining: (input: TrainingInput) => Result<TrainingRecord>;
+  deleteTraining: (id: string) => Result;
+  scheduleLeave: (input: { driverId: string; type: LeaveType; start: string; end: string; note?: string }) => Result<LeaveRecord>;
+  cancelLeave: (id: string) => Result;
   resetDemo: () => void;
 }
 
@@ -469,6 +553,8 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (!/^\+?[\d\s-]{7,}$/.test(i.phone.trim())) errs.push('Enter a valid phone number.');
         if (!i.licenseNumber.trim()) errs.push('License number is required.');
         else if (st.drivers.some((d) => d.licenseNumber?.toLowerCase() === i.licenseNumber.trim().toLowerCase())) errs.push('This license number is already registered.');
+        if (i.email && !/^\S+@\S+\.\S+$/.test(i.email.trim())) errs.push('Enter a valid email address.');
+        if (i.hireDate && i.hireDate > nowIso().slice(0, 10)) errs.push('Hire date cannot be in the future.');
         if (!i.licenseExpiry) errs.push('License expiry date is required.');
         else if (new Date(i.licenseExpiry) < new Date()) errs.push('This license has already expired.');
         if (errs.length) return fail(errs[0], errs);
@@ -488,11 +574,21 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           endorsements: i.endorsements.trim() || 'None recorded',
           licenseNumber: i.licenseNumber.trim(),
           licenseExpiry: i.licenseExpiry,
-          hireDate: nowIso().slice(0, 10),
+          hireDate: i.hireDate || nowIso().slice(0, 10),
           completedTrips: 0,
           completedDeliveries: 0,
+          employment: 'Active',
+          address: i.address?.trim() || undefined,
+          email: i.email?.trim() || undefined,
+          jobTitle: i.jobTitle || 'Driver',
+          employmentType: i.employmentType ?? 'Probation',
+          emergencyContactName: i.emergencyContactName?.trim() || undefined,
+          emergencyContactPhone: i.emergencyContactPhone?.trim() || undefined,
+          photoUrl: i.photoUrl,
         };
         dispatch({ type: 'ADD_DRIVER', driver, at: nowIso() });
+        const licenseDoc = makeDocument({ ...st, documents: st.documents }, { name: `Driving license — ${driver.name}`, category: 'Driving license', driverId: driver.id, issueDate: nowIso().slice(0, 10), expiryDate: i.licenseExpiry, issuingAuthority: 'Licensing authority', file: i.licenseFile }, nowIso(), false);
+        dispatch({ type: 'ADD_DOCUMENT', doc: licenseDoc, at: nowIso() });
         if (i.vehicleId) dispatch({ type: 'ASSIGN_DRIVER', vehicleId: i.vehicleId, driverId: driver.id, at: nowIso() });
         return { ok: true, data: driver };
       },
@@ -907,6 +1003,199 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const inspection: InspectionRecord = { id: `INS-${i.vehicleId}-${(v!.inspections?.length ?? 0) + 1}-${Date.now() % 10000}`, date: i.date, inspector: i.inspector.trim(), result: i.result, odometerKm: i.odometerKm, notes: i.notes?.trim() || undefined };
         dispatch({ type: 'RECORD_INSPECTION', vehicleId: i.vehicleId, inspection, at: nowIso() });
         return { ok: true, data: inspection };
+      },
+
+      updateDriver: (id, patch) => {
+        const st = s();
+        const d = st.drivers.find((x) => x.id === id);
+        if (!d) return fail('Driver not found.');
+        const errs: string[] = [];
+        if (patch.name !== undefined && !patch.name.trim()) errs.push('Full name is required.');
+        if (patch.phone !== undefined && !/^\+?[\d\s-]{7,}$/.test(patch.phone.trim())) errs.push('Enter a valid phone number.');
+        if (patch.email && !/^\S+@\S+\.\S+$/.test(patch.email.trim())) errs.push('Enter a valid email address.');
+        if (patch.licenseNumber !== undefined) {
+          if (!patch.licenseNumber.trim()) errs.push('License number is required.');
+          else if (st.drivers.some((x) => x.id !== id && x.licenseNumber?.toLowerCase() === patch.licenseNumber!.trim().toLowerCase())) errs.push('This license number belongs to another driver.');
+        }
+        if (patch.hireDate && patch.hireDate > nowIso().slice(0, 10)) errs.push('Hire date cannot be in the future.');
+        if (errs.length) return fail(errs[0], errs);
+        const clean: DriverProfilePatch = { ...patch };
+        (['name', 'phone', 'email', 'address', 'licenseNumber', 'endorsements', 'emergencyContactName', 'emergencyContactPhone'] as const).forEach((k) => { if (typeof clean[k] === 'string') clean[k] = (clean[k] as string).trim() as never; });
+        dispatch({ type: 'UPDATE_DRIVER', id, patch: clean });
+        return { ok: true };
+      },
+
+      setDriverEmployment: (id, employment, reason) => {
+        const st = s();
+        const d = st.drivers.find((x) => x.id === id);
+        if (!d) return fail('Driver not found.');
+        if (employment !== 'Active') {
+          if (!reason.trim()) return fail('Enter a reason before setting a driver on leave or inactive.');
+          if (d.activeRouteId || st.dispatches.some((x) => x.driverId === id && ['In Progress', 'Paused', 'Delayed'].includes(x.status))) return fail(`${d.name} is on an active trip. Complete the trip first.`);
+          if (st.dispatches.some((x) => x.driverId === id && ['Pending', 'Approved'].includes(x.status))) return fail(`${d.name} has scheduled dispatches. Cancel or reassign them first.`);
+        }
+        dispatch({ type: 'SET_DRIVER_EMPLOYMENT', id, employment, reason: reason.trim(), at: nowIso() });
+        return { ok: true };
+      },
+
+      reportIncident: (i) => {
+        const st = s();
+        const errs: string[] = [];
+        let vehicleId = i.vehicleId || undefined;
+        let driverId = i.driverId || undefined;
+        if (!vehicleId && !driverId) errs.push('Link the incident to a vehicle or a driver.');
+        if (vehicleId && !st.vehicles.some((v) => v.id === vehicleId)) errs.push('Selected vehicle was not found.');
+        if (driverId && !st.drivers.some((d) => d.id === driverId)) errs.push('Selected driver was not found.');
+        if (!i.occurredAt) errs.push('Enter when the incident happened.');
+        else if (new Date(i.occurredAt).getTime() > Date.now() + 60_000) errs.push('The incident time cannot be in the future.');
+        if (!i.location.trim()) errs.push('Enter the location.');
+        if (i.description.trim().length < 10) errs.push('Describe what happened (at least 10 characters).');
+        if (i.estimatedCostUsd !== undefined && (Number.isNaN(i.estimatedCostUsd) || i.estimatedCostUsd < 0)) errs.push('Cost must be zero or more.');
+        if (i.linkedWorkOrderId && !st.maintenanceOrders.some((m) => m.id === i.linkedWorkOrderId)) errs.push('Selected work order was not found.');
+        for (const f of i.evidence ?? []) if (!ACCEPTED_MIME.includes(f.mime) || f.sizeKb > MAX_FILE_KB) errs.push(`Evidence ${f.name} is not an accepted file.`);
+        if (errs.length) return fail(errs[0], errs);
+        if (vehicleId && !driverId) driverId = st.vehicles.find((v) => v.id === vehicleId)?.driverId ?? undefined;
+        if (driverId && !vehicleId) vehicleId = st.drivers.find((d) => d.id === driverId)?.assignedVehicleId ?? undefined;
+        const at = nowIso();
+        const by = i.reportedBy?.trim() || st.userProfile.fullName;
+        const incident: Incident = {
+          id: nextId('INC-', st.incidents.map((x) => x.id), 1000),
+          category: i.category, severity: i.severity, status: 'Reported', occurredAt: new Date(i.occurredAt).toISOString(), location: i.location.trim(),
+          vehicleId, driverId, routeId: i.routeId || undefined, deliveryId: i.deliveryId || undefined, description: i.description.trim(), reportedBy: by,
+          source: i.source ?? 'Safety & Incidents', notes: [{ id: `n-${Date.now()}`, at, by, kind: 'System', text: 'Incident reported.' }], actions: [],
+          estimatedCostUsd: i.linkedWorkOrderId ? undefined : i.estimatedCostUsd, linkedWorkOrderId: i.linkedWorkOrderId || undefined,
+          evidence: i.evidence ?? [], createdAt: at, isDemo: false,
+        };
+        dispatch({ type: 'ADD_INCIDENT', incident, at });
+        return { ok: true, data: incident };
+      },
+
+      advanceIncident: (id, to, note) => {
+        const st = s();
+        const inc = st.incidents.find((x) => x.id === id);
+        if (!inc) return fail('Incident not found.');
+        if (!NEXT_STATUS[inc.status].includes(to)) return fail(`An incident cannot move from ${inc.status} to ${to}.`);
+        const errs: string[] = [];
+        if (to === 'Investigation' && !inc.investigator) errs.push('Assign an investigator before starting the investigation.');
+        if (to === 'Action Required' && !inc.findings?.trim()) errs.push('Record the findings first.');
+        if (to === 'Action Required' && inc.actions.length === 0) errs.push('Add at least one corrective action.');
+        if (to === 'Resolved' || to === 'Closed') {
+          if (!inc.resolution?.trim()) errs.push('Record the resolution details first.');
+          if (inc.actions.some((a) => !a.done)) errs.push('Complete or remove the open corrective actions first.');
+        }
+        if ((inc.status === 'Resolved' || inc.status === 'Closed') && to === 'Investigation' && !note?.trim()) errs.push('Enter a reason for reopening the incident.');
+        if (errs.length) return fail(errs[0], errs);
+        const at = nowIso();
+        const by = st.userProfile.fullName;
+        const reopened = to === 'Investigation' && (inc.status === 'Resolved' || inc.status === 'Closed');
+        dispatch({
+          type: 'UPDATE_INCIDENT', at, activity: reopened ? 'reopened' : `moved to ${to}`,
+          incident: { ...inc, status: to, closedAt: to === 'Closed' ? at : reopened ? undefined : inc.closedAt, notes: [...inc.notes, { id: `n-${Date.now()}`, at, by, kind: 'System', text: reopened ? `Reopened: ${note!.trim()}` : `Status changed from ${inc.status} to ${to}.${note?.trim() ? ` ${note.trim()}` : ''}` }] },
+        });
+        return { ok: true };
+      },
+
+      updateIncident: (id, patch) => {
+        const st = s();
+        const inc = st.incidents.find((x) => x.id === id);
+        if (!inc) return fail('Incident not found.');
+        if (patch.estimatedCostUsd !== undefined && (Number.isNaN(patch.estimatedCostUsd) || patch.estimatedCostUsd < 0)) return fail('Cost must be zero or more.');
+        if (patch.linkedWorkOrderId && !st.maintenanceOrders.some((m) => m.id === patch.linkedWorkOrderId)) return fail('Selected work order was not found.');
+        const at = nowIso();
+        const by = st.userProfile.fullName;
+        const notes = [...inc.notes];
+        let activity = 'updated';
+        if (patch.investigator !== undefined && patch.investigator !== inc.investigator) { notes.push({ id: `n-${Date.now()}a`, at, by, kind: 'System', text: patch.investigator ? `Investigator assigned: ${patch.investigator}.` : 'Investigator removed.' }); activity = 'investigator assigned'; }
+        if (patch.findings !== undefined && patch.findings.trim() && patch.findings !== inc.findings) { notes.push({ id: `n-${Date.now()}b`, at, by, kind: 'Finding', text: patch.findings.trim() }); activity = 'findings recorded'; }
+        if (patch.resolution !== undefined && patch.resolution.trim() && patch.resolution !== inc.resolution) { notes.push({ id: `n-${Date.now()}c`, at, by, kind: 'System', text: `Resolution recorded: ${patch.resolution.trim()}` }); activity = 'resolution recorded'; }
+        const next: Incident = { ...inc, ...patch, notes };
+        if (next.linkedWorkOrderId) next.estimatedCostUsd = undefined;
+        dispatch({ type: 'UPDATE_INCIDENT', incident: next, at, activity });
+        return { ok: true };
+      },
+
+      addIncidentNote: (id, text) => {
+        const st = s();
+        const inc = st.incidents.find((x) => x.id === id);
+        if (!inc) return fail('Incident not found.');
+        if (!text.trim()) return fail('Write a note first.');
+        const at = nowIso();
+        dispatch({ type: 'UPDATE_INCIDENT', at, activity: 'note added', incident: { ...inc, notes: [...inc.notes, { id: `n-${Date.now()}`, at, by: st.userProfile.fullName, kind: 'Note', text: text.trim() }] } });
+        return { ok: true };
+      },
+
+      addCorrectiveAction: (id, a) => {
+        const st = s();
+        const inc = st.incidents.find((x) => x.id === id);
+        if (!inc) return fail('Incident not found.');
+        const errs: string[] = [];
+        if (!a.description.trim()) errs.push('Describe the corrective action.');
+        if (!a.owner.trim()) errs.push('Enter who owns the action.');
+        if (!a.dueDate) errs.push('Choose a due date.');
+        if (errs.length) return fail(errs[0], errs);
+        const action: CorrectiveAction = { id: `a-${Date.now()}`, description: a.description.trim(), owner: a.owner.trim(), dueDate: a.dueDate, done: false };
+        dispatch({ type: 'UPDATE_INCIDENT', at: nowIso(), activity: 'corrective action added', incident: { ...inc, actions: [...inc.actions, action] } });
+        return { ok: true };
+      },
+
+      toggleCorrectiveAction: (id, actionId) => {
+        const inc = s().incidents.find((x) => x.id === id);
+        if (!inc) return fail('Incident not found.');
+        const at = nowIso();
+        dispatch({ type: 'UPDATE_INCIDENT', at, activity: 'corrective action updated', incident: { ...inc, actions: inc.actions.map((x) => (x.id === actionId ? { ...x, done: !x.done, doneAt: !x.done ? at : undefined } : x)) } });
+        return { ok: true };
+      },
+
+      addIncidentEvidence: (id, file) => {
+        const inc = s().incidents.find((x) => x.id === id);
+        if (!inc) return fail('Incident not found.');
+        if (!ACCEPTED_MIME.includes(file.mime) || file.sizeKb > MAX_FILE_KB) return fail('That file is not accepted.');
+        dispatch({ type: 'UPDATE_INCIDENT', at: nowIso(), activity: 'evidence attached', incident: { ...inc, evidence: [...inc.evidence, file] } });
+        return { ok: true };
+      },
+
+      addTraining: (i) => {
+        const st = s();
+        const errs: string[] = [];
+        if (!st.drivers.some((d) => d.id === i.driverId)) errs.push('Select a driver.');
+        if (!i.title.trim()) errs.push('Enter the training title.');
+        if (!i.provider.trim()) errs.push('Enter the training provider.');
+        if (!i.completedAt) errs.push('Enter the completion date.');
+        else if (i.completedAt > nowIso().slice(0, 10)) errs.push('Completion date cannot be in the future.');
+        if (i.expiresAt && i.completedAt && i.expiresAt < i.completedAt) errs.push('Expiry cannot be before completion.');
+        if (errs.length) return fail(errs[0], errs);
+        const record: TrainingRecord = { id: nextId('TRN-', st.training.map((t) => t.id), 5000), driverId: i.driverId, title: i.title.trim(), category: i.category, provider: i.provider.trim(), completedAt: i.completedAt, expiresAt: i.expiresAt || undefined, notes: i.notes?.trim() || undefined, isDemo: false };
+        dispatch({ type: 'ADD_TRAINING', record, at: nowIso() });
+        return { ok: true, data: record };
+      },
+      deleteTraining: (id) => {
+        if (!s().training.some((t) => t.id === id)) return fail('Training record not found.');
+        dispatch({ type: 'DELETE_TRAINING', id });
+        return { ok: true };
+      },
+
+      scheduleLeave: (i) => {
+        const st = s();
+        const errs: string[] = [];
+        const d = st.drivers.find((x) => x.id === i.driverId);
+        if (!d) errs.push('Select a driver.');
+        if (!i.start || !i.end) errs.push('Choose a start and end date.');
+        else if (i.end < i.start) errs.push('The end date cannot be before the start date.');
+        else if (i.end < nowIso().slice(0, 10)) errs.push('That period is already over.');
+        if (i.start && i.end && i.end >= i.start) {
+          if (st.leaves.some((l) => !l.cancelled && l.driverId === i.driverId && l.start <= i.end && i.start <= l.end)) errs.push('This overlaps another leave record for the driver.');
+          const clash = st.dispatches.find((x) => x.driverId === i.driverId && ['Pending', 'Approved', 'In Progress', 'Paused', 'Delayed'].includes(x.status) && x.scheduledDeparture.slice(0, 10) <= i.end && i.start <= x.expectedArrival.slice(0, 10));
+          if (clash) errs.push(`${d?.name ?? 'The driver'} is assigned to ${clash.reference} in that period. Reassign it first.`);
+        }
+        if (errs.length) return fail(errs[0], errs);
+        const record: LeaveRecord = { id: nextId('LV-', st.leaves.map((l) => l.id), 0), driverId: i.driverId, type: i.type, start: i.start, end: i.end, note: i.note?.trim() || undefined, createdAt: nowIso() };
+        dispatch({ type: 'ADD_LEAVE', record, at: nowIso() });
+        return { ok: true, data: record };
+      },
+      cancelLeave: (id) => {
+        if (!s().leaves.some((l) => l.id === id)) return fail('Leave record not found.');
+        dispatch({ type: 'CANCEL_LEAVE', id, at: nowIso() });
+        return { ok: true };
       },
 
       registerHub: (i) => {

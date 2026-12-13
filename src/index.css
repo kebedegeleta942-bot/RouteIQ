@@ -181,7 +181,7 @@
   background: linear-gradient(90deg, rgba(11, 17, 32, 0.92) 0%, rgba(11, 17, 32, 0.7) 55%, rgba(11, 17, 32, 0.35) 100%);
 }
 .rq-fade-in {
-  animation: rq-fade-in 0.35s ease-out both;
+  animation: rq-fade-in 0.35s ease-out backwards;
 }
 @keyframes rq-fade-in {
   from { opacity: 0; }

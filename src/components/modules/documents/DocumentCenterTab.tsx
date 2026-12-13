@@ -6,13 +6,13 @@ import { DOCUMENT_CATEGORIES, daysUntil, documentStatus } from '../../../lib/doc
 import type { DocumentStatus } from '../../../types/routeiq';
 import { SourceBadge, StatusPill, useDocumentDialogs } from './DocumentDialogs';
 
-export const DocumentCenterTab: React.FC<{ search?: string }> = ({ search = '' }) => {
+export const DocumentCenterTab: React.FC<{ search?: string; initialKind?: 'All' | 'Vehicle' | 'Driver' }> = ({ search = '', initialKind = 'All' }) => {
   const { state } = useFleet();
   const dlg = useDocumentDialogs();
   const [q, setQ] = useState(search);
   const [cat, setCat] = useState('All');
   const [status, setStatus] = useState<'All' | DocumentStatus>('All');
-  const [kind, setKind] = useState<'All' | 'Vehicle' | 'Driver'>('All');
+  const [kind, setKind] = useState<'All' | 'Vehicle' | 'Driver'>(initialKind);
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();

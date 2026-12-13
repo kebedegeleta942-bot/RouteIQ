@@ -8,6 +8,7 @@ import type { NavSection } from '../../../types/routeiq';
 import { GhostButton } from '../../ui/Field';
 import { useToast } from '../../ui/Toast';
 import { STATUS_COLOR, TrackingMap } from './TrackingMap';
+import { IncidentFormDialog } from '../safety/IncidentDialogs';
 
 export interface TabProps {
   telemetry: VehicleTelemetry[];
@@ -20,6 +21,7 @@ type SortKey = 'status' | 'speed' | 'energy' | 'eta';
 const STATUS_FILTERS: Array<'All' | TrackingStatus> = ['All', 'Moving', 'Paused', 'Parked', 'In workshop', 'Charging', 'Signal delayed'];
 
 export const FleetTab: React.FC<TabProps> = ({ telemetry, selectedVehicleId, onSelectVehicle, onNavigate }) => {
+  const [reportFor, setReportFor] = useState<string | null>(null);
   const { state, actions, fmt } = useFleet();
   const toast = useToast();
   const [q, setQ] = useState('');
@@ -60,6 +62,9 @@ export const FleetTab: React.FC<TabProps> = ({ telemetry, selectedVehicleId, onS
 
   return (
     <div className="grid grid-cols-12 gap-6 items-start">
+      {reportFor && sel && (
+        <IncidentFormDialog presetVehicleId={reportFor} presetDriverId={selVehicle?.driverId ?? undefined} presetRouteId={selRoute?.id} presetLocation={sel.locationLabel} source="Live Tracking" onClose={() => setReportFor(null)} onCreated={(id) => toast('info', `${id} is now in Driver Management → Safety & Incidents.`)} />
+      )}
       <div className="col-span-8 space-y-3">
         <TrackingMap hubs={state.hubs} telemetry={telemetry} visibleIds={visibleIds} selectedVehicleId={selectedVehicleId} onSelectVehicle={onSelectVehicle} plannedPath={plannedPath} geofences={showGeofences ? state.geofences : []} hideIdle={hideIdle} heightClass="h-[640px]" />
         <div className="flex items-center gap-5 text-xs text-slate-600 dark:text-slate-300">
@@ -104,6 +109,7 @@ export const FleetTab: React.FC<TabProps> = ({ telemetry, selectedVehicleId, onS
               <div className="flex flex-wrap gap-2">
                 <GhostButton onClick={() => onNavigate('vehicles')}>Vehicle profile</GhostButton>
                 <GhostButton onClick={() => onNavigate('drivers')}>Driver</GhostButton>
+                <GhostButton onClick={() => setReportFor(sel.vehicleId)}><AlertOctagon className="w-3.5 h-3.5 inline mr-1" />Report incident</GhostButton>
                 {activeSos ? (
                   <GhostButton className="!text-emerald-600" onClick={() => { actions.resolveSos(activeSos.id); toast('success', 'SOS demonstration resolved.'); }}>Resolve SOS demo</GhostButton>
                 ) : (

@@ -23,8 +23,8 @@ import {
 } from './components/modules/IntelligenceModules';
 import {
   DeliveryManagementView,
-  DriverManagementView,
 } from './components/modules/OperationsModules';
+import { DriverManagementView } from './components/modules/DriverManagementView';
 import { VehicleManagementView } from './components/modules/VehicleManagementView';
 import {
   GeneralSettingsView,
@@ -283,9 +283,8 @@ function AppShell() {
       {/* 4. DRIVER MANAGEMENT */}
       {activeSection === 'drivers' && (
         <DriverManagementView
-          drivers={drivers}
           searchQuery={searchQuery}
-          onUpdateDriverStatus={handleUpdateDriverStatus}
+          onOpenVehicle={(id) => handleExploreVehicleFromHome(id)}
         />
       )}
 

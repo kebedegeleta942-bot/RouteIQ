@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CheckCircle2, ChevronRight, FileWarning, Fuel, Minus, Pause, Play, Route as RouteIcon, Wrench, XCircle, FastForward, Clock3, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CheckCircle2, ChevronRight, FileWarning, Fuel, Minus, Pause, Play, Route as RouteIcon, ShieldAlert, Wrench, XCircle, FastForward, Clock3, Zap } from 'lucide-react';
 import { useFleet } from '../../../store/fleetStore';
 import { formatDateTime } from '../../../lib/format';
 import { DonutChart, HBar, Sparkline, StackedBars } from '../../charts/charts';
@@ -152,6 +152,7 @@ const TABS: Array<{ key: AlertGroup | 'activity'; label: string; icon: React.Ele
   { key: 'critical', label: 'Critical', icon: AlertTriangle },
   { key: 'maintenance', label: 'Maintenance', icon: Wrench },
   { key: 'documents', label: 'Documents', icon: FileWarning },
+  { key: 'safety', label: 'Safety', icon: ShieldAlert },
   { key: 'deviation', label: 'Deviations', icon: RouteIcon },
   { key: 'energy', label: 'Fuel & battery', icon: Fuel },
   { key: 'activity', label: 'Activity', icon: Bell },

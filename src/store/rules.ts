@@ -1,4 +1,5 @@
 import {
+  LeaveRecord,
   CustomerDelivery,
   Dispatch,
   FleetDriver,
@@ -53,6 +54,7 @@ interface ValidationContext {
   drivers: FleetDriver[];
   deliveries: CustomerDelivery[];
   dispatches: Dispatch[];
+  leaves?: LeaveRecord[];
 }
 
 export function validateDispatch(ctx: ValidationContext, input: DispatchInput, now = new Date()): ValidationResult {
@@ -110,6 +112,10 @@ export function validateDispatch(ctx: ValidationContext, input: DispatchInput, n
 
   if (!driver) errors.push('Select a driver.');
   else {
+    if (driver.employment === 'Inactive' || driver.employment === 'On Leave') errors.push(`${driver.name} is ${driver.employment === 'Inactive' ? 'inactive' : 'on leave'} and cannot be dispatched.`);
+    const depDay = Number.isNaN(dep.getTime()) ? '' : dep.toISOString().slice(0, 10);
+    const leave = depDay ? ctx.leaves?.find((l) => !l.cancelled && l.driverId === driver.id && l.start <= depDay && depDay <= l.end) : undefined;
+    if (leave) errors.push(`${driver.name} has ${leave.type.toLowerCase()} scheduled from ${leave.start} to ${leave.end}.`);
     if (driver.status !== 'Available') errors.push(`${driver.name} is ${driver.status} and not available.`);
     if (driver.licenseExpiry && !Number.isNaN(dep.getTime()) && new Date(driver.licenseExpiry) < dep)
       errors.push(`${driver.name}'s license expires before the scheduled departure.`);

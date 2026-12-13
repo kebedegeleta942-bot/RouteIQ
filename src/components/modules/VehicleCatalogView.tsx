@@ -709,6 +709,7 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
                   { id: 'expenses', label: 'Expenses' },
                   { id: 'specs', label: 'Specs & Ownership' },
                   { id: 'lifecycle', label: 'Lifecycle' },
+                  { id: 'safety', label: 'Safety & Incidents' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -728,7 +729,7 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
           </div>
 
           <div className="p-5">
-            {(['compliance', 'trips', 'expenses', 'specs', 'lifecycle'] as const).includes(historyTab as ExtraTab) && (
+            {(['compliance', 'trips', 'expenses', 'specs', 'lifecycle', 'safety'] as const).includes(historyTab as ExtraTab) && (
               <ProfileExtraTab vehicleId={activeProfile.id} tab={historyTab as ExtraTab} />
             )}
             {historyTab === 'maintenance' && (

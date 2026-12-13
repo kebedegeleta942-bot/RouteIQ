@@ -4,11 +4,11 @@ const DAY = 86_400_000;
 
 export const DOCUMENT_CATEGORIES: DocumentCategory[] = [
   'Vehicle registration', 'Insurance', 'Inspection certificate', 'Maintenance certificate', 'Driving license',
-  'Medical fitness', 'Training certificate', 'Operational permit', 'Service agreement', 'Purchase document', 'Other',
+  'Medical fitness', 'Training certificate', 'Operational permit', 'Employment document', 'Service agreement', 'Purchase document', 'Other',
 ];
 
 export const VEHICLE_CATEGORIES_DOCS: DocumentCategory[] = ['Vehicle registration', 'Insurance', 'Inspection certificate', 'Maintenance certificate', 'Operational permit', 'Purchase document', 'Service agreement', 'Other'];
-export const DRIVER_CATEGORIES_DOCS: DocumentCategory[] = ['Driving license', 'Medical fitness', 'Training certificate', 'Other'];
+export const DRIVER_CATEGORIES_DOCS: DocumentCategory[] = ['Driving license', 'Medical fitness', 'Training certificate', 'Employment document', 'Other'];
 
 /** Categories that always carry an expiry date. */
 export const EXPIRING_CATEGORIES: DocumentCategory[] = ['Vehicle registration', 'Insurance', 'Inspection certificate', 'Driving license', 'Medical fitness', 'Operational permit'];

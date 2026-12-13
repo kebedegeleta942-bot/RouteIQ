@@ -217,7 +217,21 @@ export interface FleetDriver {
   hireDate?: string;
   completedTrips?: number;
   completedDeliveries?: number;
+  /** Employment state, separate from the duty status used for dispatching. */
+  employment?: DriverEmployment;
+  employmentReason?: string;
+  employmentAt?: string;
+  address?: string;
+  email?: string;
+  jobTitle?: string;
+  employmentType?: 'Permanent' | 'Contract' | 'Probation';
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  /** Uploaded profile photo (data URL); initials are shown when absent. */
+  photoUrl?: string;
 }
+
+export type DriverEmployment = 'Active' | 'On Leave' | 'Inactive';
 
 export type DeliveryStatus =
   | 'Pending'
@@ -462,7 +476,7 @@ export interface CostCategoryBudget {
 export interface FleetActivityItem {
   id: string;
   timestamp: string;
-  category: 'Dispatch' | 'Maintenance' | 'Alert' | 'Delivery' | 'Fuel' | 'Fleet' | 'Hub' | 'Route';
+  category: 'Dispatch' | 'Maintenance' | 'Alert' | 'Delivery' | 'Fuel' | 'Fleet' | 'Hub' | 'Route' | 'Safety';
   title: string;
   detail: string;
 }
@@ -475,7 +489,8 @@ export interface AppNotification {
     | 'Hub Capacity'
     | 'Fuel & Billing'
     | 'Dispatch'
-    | 'Fleet';
+    | 'Fleet'
+    | 'Safety';
   severity: 'High' | 'Medium' | 'Info';
   title: string;
   message: string;
@@ -635,6 +650,7 @@ export type DocumentCategory =
   | 'Medical fitness'
   | 'Training certificate'
   | 'Operational permit'
+  | 'Employment document'
   | 'Service agreement'
   | 'Purchase document'
   | 'Other';
@@ -683,4 +699,80 @@ export interface DocumentSettings {
   /** Documents expiring within this many days show as "Expiring Soon". */
   reminderDays: number;
   includeInAlerts: boolean;
+}
+
+/* ---------- drivers: training, leave, feedback (Update 4) ---------- */
+export type TrainingCategory = 'Defensive driving' | 'First aid' | 'Hazmat & tanker' | 'Cold-chain handling' | 'Vehicle safety' | 'Speed management' | 'Other';
+
+export interface TrainingRecord {
+  id: string;
+  driverId: string;
+  title: string;
+  category: TrainingCategory;
+  provider: string;
+  completedAt: string;
+  expiresAt?: string;
+  notes?: string;
+  isDemo: boolean;
+}
+
+export type LeaveType = 'Annual leave' | 'Sick leave' | 'Training' | 'Rest day' | 'Other';
+export interface LeaveRecord {
+  id: string;
+  driverId: string;
+  type: LeaveType;
+  start: string; // yyyy-mm-dd
+  end: string;
+  note?: string;
+  cancelled?: boolean;
+  createdAt: string;
+}
+
+export interface DriverFeedback {
+  id: string;
+  driverId: string;
+  deliveryId?: string;
+  customerName: string;
+  rating: number; // 1-5
+  comment: string;
+  at: string;
+  isDemo: boolean;
+}
+
+/* ---------- safety & incidents (Update 4) ---------- */
+export type IncidentCategory =
+  | 'Road accident' | 'Vehicle breakdown' | 'Vehicle damage' | 'Driver safety violation'
+  | 'Property damage' | 'Delivery-related incident' | 'Emergency event' | 'Other operational incident';
+export type IncidentSeverity = 'Low' | 'Medium' | 'High' | 'Critical';
+export type IncidentStatus = 'Reported' | 'Under Review' | 'Investigation' | 'Action Required' | 'Resolved' | 'Closed';
+
+export interface IncidentNote { id: string; at: string; by: string; kind: 'Note' | 'Finding' | 'System'; text: string }
+export interface CorrectiveAction { id: string; description: string; owner: string; dueDate: string; done: boolean; doneAt?: string }
+
+export interface Incident {
+  id: string;
+  category: IncidentCategory;
+  severity: IncidentSeverity;
+  status: IncidentStatus;
+  occurredAt: string;
+  location: string;
+  vehicleId?: string;
+  driverId?: string;
+  routeId?: string;
+  deliveryId?: string;
+  description: string;
+  reportedBy: string;
+  source: 'Safety & Incidents' | 'Live Tracking' | 'Vehicle Management' | 'Demo data';
+  investigator?: string;
+  notes: IncidentNote[];
+  findings?: string;
+  actions: CorrectiveAction[];
+  resolution?: string;
+  /** Estimated cost recorded on the incident. Ignored when a work order is linked, to avoid counting a repair twice. */
+  estimatedCostUsd?: number;
+  linkedWorkOrderId?: string;
+  evidence: DocumentFile[];
+  createdAt: string;
+  closedAt?: string;
+  isDemo: boolean;
 }

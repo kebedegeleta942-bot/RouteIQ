@@ -8,8 +8,10 @@ import { STATUS_TONE, vehicleRequirements } from '../../../lib/documents';
 import { formatDateTime } from '../../../lib/format';
 import type { InspectionRecord, VehicleLifecycle } from '../../../types/routeiq';
 import { SourceBadge, StatusPill, useDocumentDialogs } from '../documents/DocumentDialogs';
+import { IncidentDetailDialog, IncidentFormDialog, IncidentStatusPill, SeverityPill } from '../safety/IncidentDialogs';
+import { incidentCostUsd } from '../../../lib/safety';
 
-export type ExtraTab = 'compliance' | 'trips' | 'expenses' | 'specs' | 'lifecycle';
+export type ExtraTab = 'compliance' | 'trips' | 'expenses' | 'specs' | 'lifecycle' | 'safety';
 
 const LIFE_TONE: Record<VehicleLifecycle, string> = {
   Active: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
@@ -26,6 +28,8 @@ export const ProfileExtraTab: React.FC<{ vehicleId: string; tab: ExtraTab }> = (
   const [lifeErr, setLifeErr] = useState<string[]>([]);
   const [insp, setInsp] = useState({ date: new Date().toISOString().slice(0, 10), inspector: '', result: 'Passed' as InspectionRecord['result'], notes: '' });
   const [inspErr, setInspErr] = useState<string[]>([]);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [openInc, setOpenInc] = useState<string | null>(null);
 
   const docs = useMemo(() => state.documents.filter((d) => d.vehicleId === vehicleId), [state.documents, vehicleId]);
   const reqs = useMemo(() => (v ? vehicleRequirements(v, state.documents, state.documentSettings) : []), [v, state.documents, state.documentSettings]);
@@ -53,6 +57,21 @@ export const ProfileExtraTab: React.FC<{ vehicleId: string; tab: ExtraTab }> = (
           {docs.length === 0 && <li className="py-6 text-center text-xs text-slate-500">No documents on file for this vehicle.</li>}
         </ul>
         {dlg.node}
+      </div>
+    );
+  }
+
+  if (tab === 'safety') {
+    const mine = state.incidents.filter((i) => i.vehicleId === vehicleId).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+    const orderCost = (id: string) => { const m = state.maintenanceOrders.find((x) => x.id === id); return m ? m.finalCostUsd ?? m.estimatedCostUsd : 0; };
+    const total = mine.reduce((s, i) => s + incidentCostUsd(i, orderCost), 0);
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center gap-4 text-xs"><div><p className="text-slate-500">Incidents</p><p className="text-lg font-semibold text-slate-900 dark:text-white">{mine.length}</p></div><div><p className="text-slate-500">Open</p><p className="text-lg font-semibold text-slate-900 dark:text-white">{mine.filter((i) => !['Resolved', 'Closed'].includes(i.status)).length}</p></div><div><p className="text-slate-500">Recorded cost</p><p className="text-lg font-semibold text-slate-900 dark:text-white">{fmt.money(total)}</p></div>
+          <PrimaryButton className="ml-auto" onClick={() => setReportOpen(true)}>Report incident</PrimaryButton></div>
+        <ul className="divide-y divide-slate-200 dark:divide-slate-700/60">{mine.map((i) => <li key={i.id} className="py-2.5 flex items-center gap-3 text-xs cursor-pointer" onClick={() => setOpenInc(i.id)}><span className="font-semibold w-16 text-slate-900 dark:text-white">{i.id}</span><span className="flex-1 truncate text-slate-600 dark:text-slate-300">{i.category} · {i.description}</span><SeverityPill s={i.severity} /><IncidentStatusPill s={i.status} /></li>)}{mine.length === 0 && <li className="py-6 text-center text-xs text-slate-500">No incidents recorded for this vehicle.</li>}</ul>
+        {reportOpen && <IncidentFormDialog presetVehicleId={vehicleId} source="Vehicle Management" onClose={() => setReportOpen(false)} onCreated={(id) => setOpenInc(id)} />}
+        {openInc && !reportOpen && <IncidentDetailDialog incidentId={openInc} onClose={() => setOpenInc(null)} />}
       </div>
     );
   }

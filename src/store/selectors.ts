@@ -212,7 +212,7 @@ export function costTrend(state: FleetState, timeframe: TimeframeOption, now = D
 
 /* ---------- Alerts ---------- */
 
-export type AlertGroup = 'critical' | 'maintenance' | 'documents' | 'deviation' | 'energy';
+export type AlertGroup = 'critical' | 'maintenance' | 'documents' | 'deviation' | 'energy' | 'safety';
 export interface OperationalAlert {
   id: string;
   group: AlertGroup;
@@ -273,6 +273,14 @@ export function buildOperationalAlerts(state: FleetState, now = Date.now()): Ope
       if (missing.length) out.push({ id: `docmiss-${d.id}`, group: 'documents', severity: 'info', title: `${d.name} — missing documents`, detail: `No ${missing.map((m) => m.category.toLowerCase()).join(', ')} on file`, section: 'drivers', meta: d.id });
     });
   }
+
+  state.incidents.filter((i) => ['Reported', 'Under Review', 'Investigation', 'Action Required'].includes(i.status) && (i.severity === 'Critical' || i.severity === 'High')).forEach((i) => {
+    const driver = i.driverId ? state.drivers.find((d) => d.id === i.driverId)?.name : undefined;
+    out.push({ id: `inc-${i.id}`, group: 'safety', severity: i.severity === 'Critical' ? 'critical' : 'warning', title: `${i.severity} incident ${i.id}${i.vehicleId ? ` — ${i.vehicleId}` : ''}`, detail: `${i.category} · ${i.status}${driver ? ` · ${driver}` : ''}`, section: 'drivers', meta: i.vehicleId });
+  });
+  state.incidents.forEach((i) => i.actions.filter((a) => !a.done && dayDiff(a.dueDate) < 0 && i.status !== 'Closed').slice(0, 1).forEach((a) => {
+    out.push({ id: `inc-act-${i.id}-${a.id}`, group: 'safety', severity: 'warning', title: `Overdue corrective action on ${i.id}`, detail: `${a.description} · owner ${a.owner}`, section: 'drivers' });
+  }));
 
   state.routes.filter((r) => r.deviationKm && r.status !== 'Completed' && !state.ackedAlerts[`dev:${r.id}`]).forEach((r) =>
     out.push({ id: `dev-${r.id}`, group: 'deviation', severity: 'warning', title: `${r.id} off planned path by ${r.deviationKm} km`, detail: `${r.vehicleId} · ${r.driverName}. ${r.deviationNote ?? ''} (simulated)`, section: 'live-tracking' })
