@@ -79,6 +79,7 @@ export function validateDispatch(ctx: ValidationContext, input: DispatchInput, n
 
   if (!vehicle) errors.push('Select a vehicle.');
   else {
+    if (vehicle.lifecycle === 'Inactive' || vehicle.lifecycle === 'Retired') errors.push(`${vehicle.id} is ${vehicle.lifecycle.toLowerCase()} and cannot be dispatched.`);
     if (vehicle.status !== 'Available') {
       errors.push(
         vehicle.status === 'Maintenance'

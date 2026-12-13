@@ -24,6 +24,10 @@ import {
   DriverDutyStatus,
   Geofence,
   SosDemo,
+  ComplianceDocument,
+  DocumentSettings,
+  InspectionRecord,
+  VehicleLifecycle,
 } from '../types/routeiq';
 import { recomputeHubStats } from '../data/seed';
 import { KM_PER_MILE } from '../data/seed/helpers';
@@ -53,6 +57,8 @@ export interface FleetState {
   sosDemos: SosDemo[];
   /** alert id → ISO timestamp it was acknowledged. */
   ackedAlerts: Record<string, string>;
+  documents: ComplianceDocument[];
+  documentSettings: DocumentSettings;
 }
 
 export const STATE_VERSION = 3;
@@ -117,6 +123,12 @@ export type FleetAction =
   | { type: 'ACK_ALERT'; id: string; at: string }
   | { type: 'TRIGGER_SOS'; sos: SosDemo }
   | { type: 'RESOLVE_SOS'; id: string; at: string }
+  | { type: 'ADD_DOCUMENT'; doc: ComplianceDocument; at: string }
+  | { type: 'UPDATE_DOCUMENT'; doc: ComplianceDocument; at: string; activity?: string }
+  | { type: 'DELETE_DOCUMENT'; id: string; at: string }
+  | { type: 'SET_DOCUMENT_SETTINGS'; value: DocumentSettings }
+  | { type: 'SET_VEHICLE_LIFECYCLE'; id: string; lifecycle: VehicleLifecycle; reason: string; at: string }
+  | { type: 'RECORD_INSPECTION'; vehicleId: string; inspection: InspectionRecord; at: string }
   | { type: 'REPLACE_STATE'; state: FleetState };
 
 /* ---------- helpers ---------- */
@@ -135,6 +147,16 @@ function withAct(s: FleetState, a: Act, at: string): ActivityRecord[] {
 
 function withHubStats(s: FleetState, visits: HubVisit[]): Pick<FleetState, 'hubVisits' | 'hubs'> {
   return { hubVisits: visits, hubs: recomputeHubStats(s.hubs, visits) };
+}
+
+/** Keep vehicle and driver expiry fields in step with their documents so every module agrees. */
+function syncExpiry(s: FleetState, doc: ComplianceDocument, cleared = false): Pick<FleetState, 'vehicles' | 'drivers'> {
+  const expiry = cleared ? undefined : doc.expiryDate;
+  let { vehicles, drivers } = s;
+  if (doc.vehicleId && doc.category === 'Vehicle registration') vehicles = vehicles.map((v) => (v.id === doc.vehicleId ? { ...v, registrationExpiry: expiry } : v));
+  if (doc.vehicleId && doc.category === 'Insurance') vehicles = vehicles.map((v) => (v.id === doc.vehicleId ? { ...v, insuranceExpiry: expiry } : v));
+  if (doc.driverId && doc.category === 'Driving license') drivers = drivers.map((d) => (d.id === doc.driverId ? { ...d, licenseExpiry: expiry } : d));
+  return { vehicles, drivers };
 }
 
 const mapRoute = (s: FleetState, id: string, fn: (r: FreightRoute) => FreightRoute) =>
@@ -501,6 +523,56 @@ export function fleetReducer(s: FleetState, a: FleetAction): FleetState {
         sosDemos: s.sosDemos.map((x) => (x.id === a.id ? { ...x, status: 'Resolved', resolvedAt: a.at } : x)),
         activities: withAct(s, { category: 'Alert', title: 'SOS demonstration resolved', detail: s.sosDemos.find((x) => x.id === a.id)?.vehicleId ?? '', entityId: a.id }, a.at),
       };
+
+    case 'ADD_DOCUMENT':
+      return {
+        ...s,
+        documents: [a.doc, ...s.documents],
+        ...syncExpiry(s, a.doc),
+        activities: withAct(s, { category: 'Fleet', title: `Document added: ${a.doc.name}`, detail: `${a.doc.category}${a.doc.expiryDate ? ` · expires ${a.doc.expiryDate}` : ''}`, entityId: a.doc.id }, a.at),
+      };
+    case 'UPDATE_DOCUMENT':
+      return {
+        ...s,
+        documents: s.documents.map((d) => (d.id === a.doc.id ? a.doc : d)),
+        ...syncExpiry(s, a.doc),
+        activities: a.activity ? withAct(s, { category: 'Fleet', title: a.activity, detail: a.doc.name, entityId: a.doc.id }, a.at) : s.activities,
+      };
+    case 'DELETE_DOCUMENT': {
+      const doc = s.documents.find((d) => d.id === a.id);
+      if (!doc) return s;
+      const rest = { ...s, documents: s.documents.filter((d) => d.id !== a.id) };
+      // Another document of the same kind may still cover the requirement; resync from it if so.
+      const sibling = rest.documents.filter((d) => d.category === doc.category && d.vehicleId === doc.vehicleId && d.driverId === doc.driverId).sort((x, y) => (y.expiryDate ?? '').localeCompare(x.expiryDate ?? ''))[0];
+      return {
+        ...rest,
+        ...(sibling ? syncExpiry(rest, sibling) : syncExpiry(rest, doc, true)),
+        activities: withAct(s, { category: 'Fleet', title: `Document deleted: ${doc.name}`, detail: doc.category, entityId: doc.id }, a.at),
+      };
+    }
+    case 'SET_DOCUMENT_SETTINGS':
+      return { ...s, documentSettings: a.value };
+    case 'SET_VEHICLE_LIFECYCLE': {
+      const v = s.vehicles.find((x) => x.id === a.id);
+      if (!v) return s;
+      return {
+        ...s,
+        vehicles: s.vehicles.map((x) => (x.id === a.id ? { ...x, lifecycle: a.lifecycle, lifecycleReason: a.reason, lifecycleAt: a.at } : x)),
+        notifications: withNote(s, { category: 'Fleet', severity: a.lifecycle === 'Active' ? 'Info' : 'Medium', title: `${v.id} ${a.lifecycle === 'Active' ? 'reactivated' : a.lifecycle === 'Retired' ? 'retired' : 'deactivated'}`, message: `${a.reason || 'No reason recorded'}. ${a.lifecycle === 'Active' ? 'The vehicle can be dispatched again.' : 'It can no longer be assigned to new dispatches.'}`, targetSection: 'vehicles' }, a.at),
+        activities: withAct(s, { category: 'Fleet', title: `${v.id} lifecycle set to ${a.lifecycle}`, detail: a.reason, entityId: v.id }, a.at),
+      };
+    }
+    case 'RECORD_INSPECTION': {
+      const v = s.vehicles.find((x) => x.id === a.vehicleId);
+      if (!v) return s;
+      const failed = a.inspection.result === 'Failed';
+      return {
+        ...s,
+        vehicles: s.vehicles.map((x) => (x.id === a.vehicleId ? { ...x, inspections: [a.inspection, ...(x.inspections ?? [])] } : x)),
+        notifications: failed ? withNote(s, { category: 'Fleet', severity: 'High', title: `${v.id} failed inspection`, message: a.inspection.notes || 'Inspection failed — schedule repairs before dispatching.', targetSection: 'vehicles' }, a.at) : s.notifications,
+        activities: withAct(s, { category: 'Fleet', title: `${v.id} inspection: ${a.inspection.result}`, detail: a.inspection.inspector, entityId: v.id }, a.at),
+      };
+    }
 
     case 'PUSH_NOTIFICATION':
       return { ...s, notifications: [a.notification, ...s.notifications] };

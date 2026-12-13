@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ProfileExtraTab, type ExtraTab } from './vehicle/ProfileExtraTabs';
 import {
   Activity,
   AlertTriangle,
@@ -14,6 +15,7 @@ import {
   History,
   ImagePlus,
   LayoutGrid,
+  Lightbulb,
   List,
   Plus,
   ShieldAlert,
@@ -65,6 +67,7 @@ const CONDITION_SYSTEMS: Array<{
   { key: 'transmission', label: 'Transmission', maintCategory: 'Transmission & Gearbox', icon: Wrench },
   { key: 'cooling', label: 'Cooling System', maintCategory: 'Cooling System', icon: Thermometer },
   { key: 'suspension', label: 'Suspension', maintCategory: 'Suspension & Steering', icon: Droplets },
+  { key: 'lights', label: 'Lights & electrics', maintCategory: 'Electrical System', icon: Lightbulb },
 ];
 
 const HUB_CODES = ['AAA-01', 'AAK-02', 'ADM-03', 'BSH-04', 'MDJ-05', 'HAW-06', 'SHA-07', 'DIR-08', 'JIM-09', 'BHD-10', 'MEK-11', 'GON-12'];
@@ -156,6 +159,8 @@ interface VehicleCatalogViewProps {
   onUpdateVehicle: (vehicle: FleetVehicle) => void;
   onScheduleMaintenance: (order: MaintenanceOrder) => void;
   onAddFuelTx: (tx: FuelTransaction) => void;
+  /** When set, the Add Vehicle button opens the full registration dialog owned by the parent. */
+  onRequestRegister?: () => void;
 }
 
 export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
@@ -173,6 +178,7 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
   onUpdateVehicle,
   onScheduleMaintenance,
   onAddFuelTx,
+  onRequestRegister,
 }) => {
   const [viewMode, setViewMode] = useState<'gallery' | 'table'>('gallery');
   const [categoryFilter, setCategoryFilter] = useState<'All' | VehicleCategory>(
@@ -183,7 +189,7 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
     initialVehicleId ?? null
   );
   const [historyTab, setHistoryTab] = useState<
-    'maintenance' | 'fuel' | 'drivers' | 'deliveries' | 'repairs'
+    'maintenance' | 'fuel' | 'drivers' | 'deliveries' | 'repairs' | ExtraTab
   >('maintenance');
 
   useEffect(() => {
@@ -396,7 +402,7 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
 
   const handleCycleCondition = (v: FleetVehicle, key: keyof VehicleConditionMap) => {
     const order: ConditionHealth[] = ['Healthy', 'Needs attention', 'Critical'];
-    const current = v.conditions[key];
+    const current = v.conditions[key] ?? 'Healthy';
     const next = order[(order.indexOf(current) + 1) % order.length];
     onUpdateVehicle({
       ...v,
@@ -589,10 +595,10 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                    Vehicle Condition Indicators (7 Systems)
+                    Condition checklist (8 systems)
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Inspection status for fleet management tracking — click any system card to update condition state
+                    Manually entered condition records, not diagnostic results — click a system to update its state
                   </p>
                 </div>
                 <div className="flex items-center gap-3 text-[11px] font-medium">
@@ -613,7 +619,7 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 {CONDITION_SYSTEMS.map((sys) => {
-                  const health = activeProfile.conditions[sys.key];
+                  const health = activeProfile.conditions[sys.key] ?? 'Healthy';
                   const st = getConditionStyles(health);
                   const Icon = sys.icon;
                   return (
@@ -649,7 +655,7 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
 
             <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700/80 flex items-center justify-between text-xs">
               <span className="text-slate-500 dark:text-slate-400">
-                Indicators reflect fleet inspection logs and scheduled maintenance records.
+                Values are entered by staff or set by work orders; nothing here is read from the vehicle.
               </span>
               <div className="flex items-center gap-3">
                 <span className="text-slate-500 dark:text-slate-400">Operational Status:</span>
@@ -698,6 +704,11 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
                     id: 'deliveries',
                     label: `Deliveries (${activeProfile.deliveryHistory.length})`,
                   },
+                  { id: 'compliance', label: 'Compliance' },
+                  { id: 'trips', label: 'Trips' },
+                  { id: 'expenses', label: 'Expenses' },
+                  { id: 'specs', label: 'Specs & Ownership' },
+                  { id: 'lifecycle', label: 'Lifecycle' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -717,6 +728,9 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
           </div>
 
           <div className="p-5">
+            {(['compliance', 'trips', 'expenses', 'specs', 'lifecycle'] as const).includes(historyTab as ExtraTab) && (
+              <ProfileExtraTab vehicleId={activeProfile.id} tab={historyTab as ExtraTab} />
+            )}
             {historyTab === 'maintenance' && (
               <div className="space-y-3">
                 {vMaint.length === 0 ? (
@@ -1353,7 +1367,7 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
 
             <button
               type="button"
-              onClick={openAddModal}
+              onClick={onRequestRegister ?? openAddModal}
               className="flex items-center gap-1.5 px-3.5 py-1.5 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white text-xs font-semibold rounded-lg shadow-xs transition-all whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -1457,7 +1471,7 @@ export const VehicleCatalogView: React.FC<VehicleCatalogViewProps> = ({
                     <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700/80 flex items-center justify-between">
                       <div className="flex items-center gap-1.5">
                         {CONDITION_SYSTEMS.map((sys) => {
-                          const h = v.conditions[sys.key];
+                          const h = v.conditions[sys.key] ?? 'Healthy';
                           const st = getConditionStyles(h);
                           return (
                             <span

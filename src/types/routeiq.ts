@@ -51,6 +51,8 @@ export interface VehicleConditionMap {
   transmission: ConditionHealth;
   cooling: ConditionHealth;
   suspension: ConditionHealth;
+  /** Optional so older saved vehicles keep working; treated as Healthy when absent. */
+  lights?: ConditionHealth;
 }
 
 export type HubCategory =
@@ -183,6 +185,14 @@ export interface FleetVehicle {
   lastFuelDate?: string;
   /** Payload capacity in kilograms (derived from category when absent). */
   capacityKg?: number;
+  engineNumber?: string;
+  purchaseDate?: string;
+  purchasePriceUsd?: number;
+  /** Administrative lifecycle; Inactive and Retired vehicles cannot be dispatched. */
+  lifecycle?: VehicleLifecycle;
+  lifecycleReason?: string;
+  lifecycleAt?: string;
+  inspections?: InspectionRecord[];
   deliveryHistory: Array<{ id: string; date: string; lane: string; status: string }>;
 }
 
@@ -601,4 +611,76 @@ export interface SosDemo {
   at: string;
   status: 'Active' | 'Resolved';
   resolvedAt?: string;
+}
+
+/* ---------- Vehicle lifecycle & inspections (Update 3) ---------- */
+export type VehicleLifecycle = 'Active' | 'Inactive' | 'Retired';
+
+export interface InspectionRecord {
+  id: string;
+  date: string;
+  inspector: string;
+  result: 'Passed' | 'Passed with notes' | 'Failed';
+  odometerKm: number;
+  notes?: string;
+}
+
+/* ---------- Documents & compliance (Update 3) ---------- */
+export type DocumentCategory =
+  | 'Vehicle registration'
+  | 'Insurance'
+  | 'Inspection certificate'
+  | 'Maintenance certificate'
+  | 'Driving license'
+  | 'Medical fitness'
+  | 'Training certificate'
+  | 'Operational permit'
+  | 'Service agreement'
+  | 'Purchase document'
+  | 'Other';
+
+export type DocumentStatus = 'Valid' | 'Expiring Soon' | 'Expired' | 'Pending Verification';
+
+export interface DocumentHistoryEntry {
+  at: string;
+  action: 'Created' | 'Uploaded' | 'Replaced' | 'Verified' | 'Verification removed' | 'Expiry changed' | 'Details edited' | 'Reminder sent';
+  by: string;
+  note?: string;
+}
+
+export interface DocumentFile {
+  name: string;
+  mime: string;
+  sizeKb: number;
+  /** Data URL kept in memory; may be dropped from persisted state if storage is full. */
+  dataUrl?: string;
+}
+
+export interface ComplianceDocument {
+  id: string;
+  name: string;
+  category: DocumentCategory;
+  vehicleId?: string;
+  driverId?: string;
+  /** Branch / hub the document belongs to when it is organisational. */
+  hubId?: string;
+  issueDate: string;
+  expiryDate?: string;
+  issuingAuthority: string;
+  notes?: string;
+  /** Manual flag set by a user in this demo; not an authority check. */
+  verified: boolean;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  /** Seeded illustrative record rather than a file uploaded by a user. */
+  isDemo: boolean;
+  file?: DocumentFile;
+  history: DocumentHistoryEntry[];
+  createdAt: string;
+}
+
+export interface DocumentSettings {
+  /** Documents expiring within this many days show as "Expiring Soon". */
+  reminderDays: number;
+  includeInAlerts: boolean;
 }

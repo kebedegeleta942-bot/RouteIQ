@@ -25,7 +25,7 @@ import {
   DeliveryManagementView,
   DriverManagementView,
 } from './components/modules/OperationsModules';
-import { VehicleCatalogView } from './components/modules/VehicleCatalogView';
+import { VehicleManagementView } from './components/modules/VehicleManagementView';
 import {
   GeneralSettingsView,
   NotificationsView,
@@ -259,7 +259,7 @@ function AppShell() {
 
       {/* 3. VEHICLE MANAGEMENT */}
       {activeSection === 'vehicles' && (
-        <VehicleCatalogView
+        <VehicleManagementView
           vehicles={vehicles}
           drivers={drivers}
           maintenanceOrders={maintenanceOrders}

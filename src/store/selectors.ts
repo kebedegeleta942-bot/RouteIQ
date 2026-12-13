@@ -1,3 +1,4 @@
+import { daysUntil, documentStatus, driverRequirements, vehicleRequirements } from '../lib/documents';
 import { Dispatch, FleetVehicle, NavSection, TimeframeOption } from '../types/routeiq';
 import { FleetState } from './fleetReducer';
 import { ACTIVE_DISPATCH_STATUSES, HealthTier, vehicleHealthTier } from './rules';
@@ -126,7 +127,7 @@ export function computeKpis(state: FleetState, timeframe: TimeframeOption, now =
   const d = state.drivers;
   const maint = v.filter((x) => x.status === 'Maintenance').length;
   const active = v.filter((x) => x.status === 'In Transit').length;
-  const available = v.filter((x) => x.status === 'Available' || x.status === 'Charging').length;
+  const available = v.filter((x) => (x.status === 'Available' || x.status === 'Charging') && (x.lifecycle ?? 'Active') === 'Active').length;
   const snapPrev = snapshotAt(state, pastT);
   const trend = state.snapshots.slice(-14);
   const utilization = Math.round((active / Math.max(1, v.length - maint)) * 100);
@@ -250,16 +251,28 @@ export function buildOperationalAlerts(state: FleetState, now = Date.now()): Ope
       out.push({ id: `mnt-${m.id}`, group: 'maintenance', severity: m.priority === 'Overdue' ? 'critical' : dd <= 3 ? 'warning' : 'info', title: `${m.vehicleId} · ${m.serviceType}`, detail: m.priority === 'Overdue' ? `Overdue by ${Math.abs(dd)} day(s)` : dd <= 0 ? 'Due today' : `Due in ${dd} day(s)`, section: 'maintenance', meta: m.hubCode });
     });
 
-  state.drivers.forEach((dr) => {
-    const dd = dayDiff(dr.licenseExpiry);
-    if (dd <= 60) out.push({ id: `lic-${dr.id}`, group: 'documents', severity: dd < 0 ? 'critical' : dd <= 14 ? 'warning' : 'info', title: `${dr.name} — driving license`, detail: dd < 0 ? `Expired ${Math.abs(dd)} day(s) ago` : `Expires in ${dd} day(s)`, section: 'drivers', meta: dr.id });
-  });
-  state.vehicles.forEach((v) => {
-    ([['Insurance', v.insuranceExpiry], ['Registration', v.registrationExpiry]] as const).forEach(([label, date]) => {
-      const dd = dayDiff(date);
-      if (dd <= 60) out.push({ id: `doc-${label}-${v.id}`, group: 'documents', severity: dd < 0 ? 'critical' : dd <= 14 ? 'warning' : 'info', title: `${v.id} — ${label.toLowerCase()}`, detail: dd < 0 ? `Expired ${Math.abs(dd)} day(s) ago` : `Expires in ${dd} day(s)`, section: 'vehicles', meta: v.registrationNumber });
+  if (state.documentSettings.includeInAlerts) {
+    const nowMs = Date.now();
+    state.documents.forEach((doc) => {
+      const st = documentStatus(doc, state.documentSettings, nowMs);
+      if (st === 'Valid') return;
+      const dd = daysUntil(doc.expiryDate, nowMs);
+      const veh = doc.vehicleId ? state.vehicles.find((x) => x.id === doc.vehicleId) : undefined;
+      const drv = doc.driverId ? state.drivers.find((x) => x.id === doc.driverId) : undefined;
+      if (veh && (veh.lifecycle === 'Retired')) return;
+      const owner = veh ? veh.id : drv ? drv.name : 'Organization';
+      const detail = st === 'Expired' ? `Expired ${Math.abs(dd ?? 0)} day(s) ago` : st === 'Expiring Soon' ? `Expires in ${dd} day(s)` : 'Uploaded but not yet verified';
+      out.push({ id: `doc-${doc.id}`, group: 'documents', severity: st === 'Expired' ? 'critical' : st === 'Expiring Soon' ? 'warning' : 'info', title: `${owner} — ${doc.category.toLowerCase()}`, detail, section: drv ? 'drivers' : 'vehicles', meta: veh?.registrationNumber ?? drv?.id });
     });
-  });
+    state.vehicles.filter((v) => (v.lifecycle ?? 'Active') === 'Active').forEach((v) => {
+      const missing = vehicleRequirements(v, state.documents, state.documentSettings, nowMs).filter((r) => r.state === 'Missing');
+      if (missing.length) out.push({ id: `docmiss-${v.id}`, group: 'documents', severity: 'warning', title: `${v.id} — missing documents`, detail: `No ${missing.map((m) => m.category.toLowerCase()).join(', ')} on file`, section: 'vehicles', meta: v.registrationNumber });
+    });
+    state.drivers.forEach((d) => {
+      const missing = driverRequirements(d, state.documents, state.documentSettings, nowMs).filter((r) => r.state === 'Missing');
+      if (missing.length) out.push({ id: `docmiss-${d.id}`, group: 'documents', severity: 'info', title: `${d.name} — missing documents`, detail: `No ${missing.map((m) => m.category.toLowerCase()).join(', ')} on file`, section: 'drivers', meta: d.id });
+    });
+  }
 
   state.routes.filter((r) => r.deviationKm && r.status !== 'Completed' && !state.ackedAlerts[`dev:${r.id}`]).forEach((r) =>
     out.push({ id: `dev-${r.id}`, group: 'deviation', severity: 'warning', title: `${r.id} off planned path by ${r.deviationKm} km`, detail: `${r.vehicleId} · ${r.driverName}. ${r.deviationNote ?? ''} (simulated)`, section: 'live-tracking' })

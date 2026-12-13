@@ -7,7 +7,7 @@ import {
   VehicleType,
 } from '../../types/routeiq';
 import { CITY_COORDS, projectToMap } from '../ethiopia';
-import { Rng, daysAgo, isoDate, kmToMiles } from './helpers';
+import { Rng, daysAgo, etbToUsd, isoDate, kmToMiles } from './helpers';
 
 /* ------------------------------------------------------------------ */
 /* Hubs                                                                */
@@ -219,6 +219,28 @@ export function buildVehicles(rng: Rng, now: Date, hubs: HubNode[]): BuiltFleet 
     v.conditions[k] = 'Needs attention';
     if (rng.chance(0.4)) v.conditions[rng.pick(keys)] = 'Needs attention';
   }
+
+  // Acquisition and inspection records (illustrative).
+  const PRICE_ETB: Record<string, number> = {
+    'Heavy-duty trucks': 9_500_000, 'Cargo trucks': 4_200_000, 'Refrigerated trucks': 5_500_000, 'Delivery vans': 3_000_000,
+    'Pickup trucks': 3_500_000, SUVs: 5_000_000, Sedans: 2_400_000, Buses: 7_000_000, 'Tanker trucks': 8_000_000,
+  };
+  const INSPECTORS = ['Eyob Tadesse', 'Selamawit Girma', 'Abdi Warsame', 'Tigist Haile'];
+  vehicles.forEach((v, i) => {
+    const bought = new Date(Math.min(now.getTime() - 40 * 86_400_000, new Date(v.year, rng.int(0, 11), rng.int(1, 27)).getTime()));
+    v.purchaseDate = isoDate(bought);
+    v.purchasePriceUsd = etbToUsd(Math.round(PRICE_ETB[v.category] * (v.fuelType === 'Electric' ? 1.25 : 1) * rng.float(0.9, 1.12, 2) / 1000) * 1000);
+    v.engineNumber = v.fuelType === 'Electric' ? undefined : `ENG-${String(100000 + i * 137 + rng.int(0, 99)).slice(-6)}`;
+    v.lifecycle = 'Active';
+    v.inspections = Array.from({ length: rng.int(1, 2) }, (_, k) => ({
+      id: `INS-${v.id}-${k + 1}`,
+      date: isoDate(daysAgo(now, 40 + k * 170 + rng.int(0, 60))),
+      inspector: rng.pick(INSPECTORS),
+      result: rng.chance(0.85) ? 'Passed' : 'Passed with notes',
+      odometerKm: Math.max(0, Math.round(v.odometerMiles * 1.609344 - (k + 1) * rng.int(4000, 9000))),
+      notes: k === 0 ? 'Routine annual inspection (illustrative record).' : undefined,
+    })) as FleetVehicle['inspections'];
+  });
 
   // Keep hub code references valid.
   const codes = new Set(hubs.map((h) => h.code));

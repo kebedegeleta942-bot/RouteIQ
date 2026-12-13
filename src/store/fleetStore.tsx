@@ -1,8 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react';
 import {
+  ComplianceDocument,
+  DocumentCategory,
+  DocumentFile,
+  DocumentSettings,
   Geofence,
   GeofenceCategory,
+  InspectionRecord,
   SosDemo,
+  VehicleLifecycle,
   CustomerDelivery,
   Dispatch,
   DispatchPriority,
@@ -26,6 +32,8 @@ import {
 import { projectToMap } from '../data/ethiopia';
 import { ETB_PER_USD, kmToMiles, kgToLbs } from '../data/seed/helpers';
 import { buildGeofences } from '../data/seed/tracking';
+import { buildDocuments } from '../data/seed/documents';
+import { DEFAULT_DOCUMENT_SETTINGS, EXPIRING_CATEGORIES, ACCEPTED_MIME, MAX_FILE_KB } from '../lib/documents';
 import { Formatter, makeFormatter } from '../lib/format';
 import { FleetAction, FleetState, STATE_VERSION, fleetReducer } from './fleetReducer';
 import { buildDispatchRecord, buildRoute } from './builders';
@@ -60,6 +68,8 @@ export function createInitialState(now = new Date()): FleetState {
     geofences: buildGeofences(seed.hubs, now),
     sosDemos: [],
     ackedAlerts: {},
+    documents: buildDocuments(seed.vehicles, seed.drivers, now),
+    documentSettings: DEFAULT_DOCUMENT_SETTINGS,
   };
 }
 
@@ -121,6 +131,36 @@ export interface VehicleInput {
   capacityKg?: number;
   imageUrl?: string;
   driverId?: string | null;
+  engineNumber?: string;
+  purchaseDate?: string;
+  purchasePriceUsd?: number;
+  registrationExpiry?: string;
+  insuranceExpiry?: string;
+  /** Documents captured with the registration form (e.g. the registration certificate). */
+  documents?: DocumentInput[];
+}
+
+export interface DocumentInput {
+  name: string;
+  category: DocumentCategory;
+  vehicleId?: string;
+  driverId?: string;
+  hubId?: string;
+  issueDate: string;
+  expiryDate?: string;
+  issuingAuthority: string;
+  notes?: string;
+  file?: DocumentFile;
+  verified?: boolean;
+}
+
+export interface InspectionInput {
+  vehicleId: string;
+  date: string;
+  inspector: string;
+  result: InspectionRecord['result'];
+  odometerKm: number;
+  notes?: string;
 }
 
 export interface DriverInput {
@@ -255,6 +295,15 @@ export interface FleetActions {
   acknowledgeAlert: (id: string) => void;
   triggerSos: (vehicleId: string) => Result<SosDemo>;
   resolveSos: (id: string) => Result;
+  addDocument: (input: DocumentInput) => Result<ComplianceDocument>;
+  updateDocument: (id: string, patch: Partial<Pick<ComplianceDocument, 'name' | 'category' | 'issueDate' | 'expiryDate' | 'issuingAuthority' | 'notes' | 'vehicleId' | 'driverId'>>) => Result;
+  replaceDocumentFile: (id: string, file: DocumentFile, expiryDate?: string) => Result;
+  verifyDocument: (id: string, verified: boolean) => Result;
+  deleteDocument: (id: string) => Result;
+  sendDocumentReminder: (id: string) => Result;
+  setDocumentSettings: (value: DocumentSettings) => void;
+  setVehicleLifecycle: (id: string, lifecycle: VehicleLifecycle, reason: string) => Result;
+  recordInspection: (input: InspectionInput) => Result<InspectionRecord>;
   resetDemo: () => void;
 }
 
@@ -289,6 +338,42 @@ const PREFIX_BY_CATEGORY: Record<VehicleCategory, string> = {
   'Tanker trucks': 'TNK',
 };
 
+const docId = (ids: string[], extra = 0) => {
+  let max = 0;
+  ids.forEach((id) => { const n = parseInt(id.replace(/\D/g, ''), 10); if (!Number.isNaN(n) && n > max) max = n; });
+  return `DOC-${String(max + 1 + extra).padStart(4, '0')}`;
+};
+
+function makeDocument(st: FleetState, i: DocumentInput, at: string, demo: boolean): ComplianceDocument {
+  const by = st.userProfile.fullName;
+  const ids = st.documents.map((d) => d.id);
+  return {
+    id: docId(ids, Math.floor(Math.random() * 3)),
+    name: i.name.trim(), category: i.category, vehicleId: i.vehicleId, driverId: i.driverId, hubId: i.hubId,
+    issueDate: i.issueDate, expiryDate: i.expiryDate || undefined, issuingAuthority: i.issuingAuthority.trim() || 'Not specified',
+    notes: i.notes?.trim() || undefined, verified: !!i.verified, verifiedBy: i.verified ? by : undefined, verifiedAt: i.verified ? at : undefined,
+    isDemo: demo, file: i.file,
+    history: [{ at, action: i.file ? 'Uploaded' : 'Created', by, note: i.file ? i.file.name : 'Record created without an attachment' }],
+    createdAt: at,
+  };
+}
+
+export function validateDocumentInput(st: FleetState, i: DocumentInput): string[] {
+  const errs: string[] = [];
+  if (!i.name.trim()) errs.push('Document name is required.');
+  if (!i.vehicleId && !i.driverId && !i.hubId) errs.push('Link the document to a vehicle, a driver or a branch.');
+  if (i.vehicleId && !st.vehicles.some((v) => v.id === i.vehicleId)) errs.push('Selected vehicle was not found.');
+  if (i.driverId && !st.drivers.some((d) => d.id === i.driverId)) errs.push('Selected driver was not found.');
+  if (!i.issueDate) errs.push('Issue date is required.');
+  if (EXPIRING_CATEGORIES.includes(i.category) && !i.expiryDate) errs.push(`${i.category} documents need an expiry date.`);
+  if (i.issueDate && i.expiryDate && i.expiryDate < i.issueDate) errs.push('Expiry date cannot be before the issue date.');
+  if (i.file) {
+    if (!ACCEPTED_MIME.includes(i.file.mime)) errs.push('Unsupported file type. Use PDF, JPG, JPEG, PNG or WebP.');
+    if (i.file.sizeKb > MAX_FILE_KB) errs.push(`File is larger than ${MAX_FILE_KB} KB.`);
+  }
+  return errs;
+}
+
 export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, dispatch] = useReducer(fleetReducer, undefined, loadState);
   const ref = useRef(state);
@@ -299,7 +384,13 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       } catch {
-        // storage unavailable or full — demo continues in memory
+        // Storage full (usually uploaded files): keep records but drop file bodies so the rest still persists.
+        try {
+          const slim = { ...state, documents: state.documents.map((d) => (d.file ? { ...d, file: { ...d.file, dataUrl: undefined } } : d)) };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+        } catch {
+          // storage unavailable — demo continues in memory
+        }
       }
     }, 350);
     return () => window.clearTimeout(t);
@@ -353,10 +444,20 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           assignedDriversHistory: [],
           deliveryHistory: [],
           capacityKg: i.capacityKg,
-          insuranceExpiry: new Date(Date.now() + 330 * DAY_MS).toISOString().slice(0, 10),
-          registrationExpiry: new Date(Date.now() + 350 * DAY_MS).toISOString().slice(0, 10),
+          // Expiry dates come only from what the user supplied; without documents the vehicle shows as incomplete.
+          insuranceExpiry: i.insuranceExpiry || undefined,
+          registrationExpiry: i.registrationExpiry || undefined,
+          engineNumber: i.engineNumber?.trim() || undefined,
+          purchaseDate: i.purchaseDate || undefined,
+          purchasePriceUsd: i.purchasePriceUsd && i.purchasePriceUsd > 0 ? i.purchasePriceUsd : undefined,
+          lifecycle: 'Active',
+          inspections: [],
         };
         dispatch({ type: 'REGISTER_VEHICLE', vehicle, at: nowIso() });
+        (i.documents ?? []).forEach((d) => {
+          const doc = makeDocument(s(), { ...d, vehicleId: id }, nowIso(), false);
+          dispatch({ type: 'ADD_DOCUMENT', doc, at: nowIso() });
+        });
         if (driver) dispatch({ type: 'ASSIGN_DRIVER', vehicleId: id, driverId: driver.id, at: nowIso() });
         return { ok: true, data: vehicle };
       },
@@ -719,6 +820,93 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (!s().sosDemos.some((x) => x.id === id && x.status === 'Active')) return fail('No active SOS demonstration with this id.');
         dispatch({ type: 'RESOLVE_SOS', id, at: nowIso() });
         return { ok: true };
+      },
+
+      addDocument: (i) => {
+        const st = s();
+        const errs = validateDocumentInput(st, i);
+        if (errs.length) return fail(errs[0], errs);
+        const doc = makeDocument(st, i, nowIso(), false);
+        dispatch({ type: 'ADD_DOCUMENT', doc, at: nowIso() });
+        return { ok: true, data: doc };
+      },
+      updateDocument: (id, patch) => {
+        const st = s();
+        const doc = st.documents.find((d) => d.id === id);
+        if (!doc) return fail('Document not found.');
+        const merged = { ...doc, ...patch };
+        const errs = validateDocumentInput(st, { ...merged, file: merged.file, issuingAuthority: merged.issuingAuthority });
+        if (errs.length) return fail(errs[0], errs);
+        const by = st.userProfile.fullName;
+        const history = [...doc.history];
+        if (patch.expiryDate !== undefined && patch.expiryDate !== doc.expiryDate) history.unshift({ at: nowIso(), action: 'Expiry changed', by, note: `${doc.expiryDate ?? 'none'} → ${patch.expiryDate || 'none'}` });
+        const other = Object.keys(patch).some((k) => k !== 'expiryDate' && (patch as Record<string, unknown>)[k] !== (doc as unknown as Record<string, unknown>)[k]);
+        if (other) history.unshift({ at: nowIso(), action: 'Details edited', by });
+        // Changing the expiry invalidates a previous manual verification so the new date gets re-checked.
+        const reverify = patch.expiryDate !== undefined && patch.expiryDate !== doc.expiryDate;
+        const next: ComplianceDocument = { ...merged, expiryDate: merged.expiryDate || undefined, history, verified: reverify ? false : doc.verified, verifiedBy: reverify ? undefined : doc.verifiedBy, verifiedAt: reverify ? undefined : doc.verifiedAt };
+        dispatch({ type: 'UPDATE_DOCUMENT', doc: next, at: nowIso(), activity: `Document updated: ${doc.name}` });
+        return { ok: true };
+      },
+      replaceDocumentFile: (id, file, expiryDate) => {
+        const st = s();
+        const doc = st.documents.find((d) => d.id === id);
+        if (!doc) return fail('Document not found.');
+        if (!ACCEPTED_MIME.includes(file.mime)) return fail('Unsupported file type. Use PDF, JPG, JPEG, PNG or WebP.');
+        if (file.sizeKb > MAX_FILE_KB) return fail(`File is larger than ${MAX_FILE_KB} KB.`);
+        const by = st.userProfile.fullName;
+        const history = [{ at: nowIso(), action: 'Replaced' as const, by, note: `${doc.file?.name ?? 'No previous file'} → ${file.name}` }, ...doc.history];
+        if (expiryDate && expiryDate !== doc.expiryDate) history.unshift({ at: nowIso(), action: 'Expiry changed', by, note: `${doc.expiryDate ?? 'none'} → ${expiryDate}` });
+        dispatch({ type: 'UPDATE_DOCUMENT', doc: { ...doc, file, isDemo: false, expiryDate: expiryDate || doc.expiryDate, verified: false, verifiedBy: undefined, verifiedAt: undefined, history }, at: nowIso(), activity: `Document file replaced: ${doc.name}` });
+        return { ok: true };
+      },
+      verifyDocument: (id, verified) => {
+        const st = s();
+        const doc = st.documents.find((d) => d.id === id);
+        if (!doc) return fail('Document not found.');
+        const by = st.userProfile.fullName;
+        dispatch({ type: 'UPDATE_DOCUMENT', doc: { ...doc, verified, verifiedBy: verified ? by : undefined, verifiedAt: verified ? nowIso() : undefined, history: [{ at: nowIso(), action: verified ? 'Verified' : 'Verification removed', by, note: 'Manual flag in this demo, not an authority check' }, ...doc.history] }, at: nowIso(), activity: `${verified ? 'Verified' : 'Verification removed'}: ${doc.name}` });
+        return { ok: true };
+      },
+      deleteDocument: (id) => {
+        if (!s().documents.some((d) => d.id === id)) return fail('Document not found.');
+        dispatch({ type: 'DELETE_DOCUMENT', id, at: nowIso() });
+        return { ok: true };
+      },
+      sendDocumentReminder: (id) => {
+        const st = s();
+        const doc = st.documents.find((d) => d.id === id);
+        if (!doc) return fail('Document not found.');
+        const by = st.userProfile.fullName;
+        dispatch({ type: 'UPDATE_DOCUMENT', doc: { ...doc, history: [{ at: nowIso(), action: 'Reminder sent', by, note: 'Simulated in-app reminder' }, ...doc.history] }, at: nowIso() });
+        dispatch({ type: 'PUSH_NOTIFICATION', notification: { id: `NOTIF-DOC-${Date.now()}`, category: 'Fleet', severity: 'Medium', title: `Reminder: ${doc.name}`, message: doc.expiryDate ? `Expires ${doc.expiryDate}. Simulated reminder — no email or SMS was sent.` : 'Simulated reminder — no email or SMS was sent.', timestamp: 'Just now', read: false, targetSection: 'vehicles', at: nowIso() } });
+        return { ok: true };
+      },
+      setDocumentSettings: (value) => dispatch({ type: 'SET_DOCUMENT_SETTINGS', value }),
+      setVehicleLifecycle: (id, lifecycle, reason) => {
+        const st = s();
+        const v = st.vehicles.find((x) => x.id === id);
+        if (!v) return fail('Vehicle not found.');
+        if (lifecycle !== 'Active') {
+          if (!reason.trim()) return fail('Enter a reason before deactivating or retiring a vehicle.');
+          if (st.dispatches.some((d) => d.vehicleId === id && ['In Progress', 'Paused', 'Delayed'].includes(d.status))) return fail(`${id} is on an active trip. Complete the trip first.`);
+          if (st.dispatches.some((d) => d.vehicleId === id && ['Pending', 'Approved'].includes(d.status))) return fail(`${id} has scheduled dispatches. Cancel or reassign them first.`);
+        }
+        dispatch({ type: 'SET_VEHICLE_LIFECYCLE', id, lifecycle, reason: reason.trim(), at: nowIso() });
+        return { ok: true };
+      },
+      recordInspection: (i) => {
+        const st = s();
+        const v = st.vehicles.find((x) => x.id === i.vehicleId);
+        const errs: string[] = [];
+        if (!v) errs.push('Select a vehicle.');
+        if (!i.inspector.trim()) errs.push('Inspector name is required.');
+        if (!i.date) errs.push('Inspection date is required.');
+        if (i.date && i.date > nowIso().slice(0, 10)) errs.push('Inspection date cannot be in the future.');
+        if (errs.length) return fail(errs[0], errs);
+        const inspection: InspectionRecord = { id: `INS-${i.vehicleId}-${(v!.inspections?.length ?? 0) + 1}-${Date.now() % 10000}`, date: i.date, inspector: i.inspector.trim(), result: i.result, odometerKm: i.odometerKm, notes: i.notes?.trim() || undefined };
+        dispatch({ type: 'RECORD_INSPECTION', vehicleId: i.vehicleId, inspection, at: nowIso() });
+        return { ok: true, data: inspection };
       },
 
       registerHub: (i) => {
