@@ -272,6 +272,24 @@ export interface CustomerDelivery {
   contactPhone?: string;
   originHubId?: string;
   destinationHubId?: string;
+  /** Update 5 lifecycle fields */
+  customerId?: string;
+  packageName?: string;
+  description?: string;
+  dimensions?: string;
+  handling?: string[];
+  fragile?: boolean;
+  pickupAddress?: string;
+  destinationAddress?: string;
+  recipientName?: string;
+  recipientPhone?: string;
+  scheduledPickupAt?: string;
+  slaAt?: string;
+  cancelReason?: string;
+  attempts?: DeliveryAttempt[];
+  pod?: ProofOfDelivery;
+  history?: DeliveryEvent[];
+  messages?: DeliveryMessage[];
 }
 
 export type MaintenanceCategory =
@@ -775,4 +793,71 @@ export interface Incident {
   createdAt: string;
   closedAt?: string;
   isDemo: boolean;
+}
+
+
+/* ---------- Deliveries and customers (Update 5) ---------- */
+export interface DeliveryEvent { at: string; status: DeliveryStatus | 'Created' | 'Rescheduled' | 'POD recorded'; note?: string; by?: string }
+export interface DeliveryAttempt { at: string; outcome: 'Delivered' | 'Failed'; reason?: string; notes?: string }
+export interface ProofOfDelivery {
+  recipientName: string;
+  deliveredAt: string;
+  signatureDataUrl?: string;
+  photo?: DocumentFile;
+  notes?: string;
+  confirmation: 'Confirmed' | 'Pending confirmation';
+  isDemo?: boolean;
+}
+export interface DeliveryMessage {
+  id: string;
+  at: string;
+  channel: 'SMS' | 'Email';
+  to: string;
+  subject: string;
+  body: string;
+  /** Always true: no email or SMS provider is connected. */
+  simulated: true;
+}
+
+export type CustomerType = 'Business' | 'Manufacturer' | 'Retailer' | 'Government' | 'Individual';
+export type CustomerStatus = 'Active' | 'Inactive' | 'Suspended';
+export interface Customer {
+  id: string;
+  name: string;
+  type: CustomerType;
+  contactPerson: string;
+  phone: string;
+  email: string;
+  address: string;
+  city: string;
+  status: CustomerStatus;
+  registeredAt: string;
+  notes?: string;
+  isDemo?: boolean;
+}
+export type AgreementStatus = 'Pending' | 'Active' | 'Expired' | 'Terminated';
+export interface ServiceAgreement {
+  id: string;
+  reference: string;
+  customerId: string;
+  serviceType: string;
+  startDate: string;
+  endDate: string;
+  valueUsd: number;
+  conditions: string;
+  status: AgreementStatus;
+  documents: DocumentFile[];
+  isDemo?: boolean;
+}
+export type FeedbackResolution = 'Open' | 'Acknowledged' | 'Resolved';
+export interface CustomerFeedback {
+  id: string;
+  customerId: string;
+  deliveryId?: string;
+  rating: number;
+  comment: string;
+  at: string;
+  resolution: FeedbackResolution;
+  resolutionNote?: string;
+  isDemo?: boolean;
 }

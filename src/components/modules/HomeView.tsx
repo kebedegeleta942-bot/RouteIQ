@@ -22,6 +22,7 @@ import {
   Phone,
   Radio,
   Route,
+  Clock,
   ShieldCheck,
   Sparkles,
   TrendingUp,
@@ -302,6 +303,9 @@ const WHY_CHOOSE_ITEMS = [
   },
 ];
 
+/** Drop a daytime photo at src/assets/images/home_hero_day.(jpg|jpeg|png|webp) and the hero uses it as is, with no brightening. */
+const DAY_HERO = Object.values(import.meta.glob('/src/assets/images/home_hero_day.{jpg,jpeg,png,webp}', { eager: true, query: '?url', import: 'default' }) as Record<string, string>)[0];
+
 export const HomeView: React.FC<HomeViewProps> = ({
   vehicles,
   routes,
@@ -442,178 +446,87 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   return (
     <div className="w-full">
-      {/* 1. CINEMATIC HERO SECTION */}
-      <section className="relative min-h-[620px] flex items-center overflow-hidden border-b border-slate-800/80">
+      {/* 1. BRIGHT HERO SECTION */}
+      <section className="relative min-h-[740px] flex items-center overflow-hidden border-b border-sky-200/60 dark:border-slate-800/80">
         <img
-          src={ASSET_IMAGES.homeHero}
-          alt="Modern commercial transportation fleet driving on coastal highway at dusk"
+          src={DAY_HERO ?? ASSET_IMAGES.homeHero}
+          alt="Commercial fleet driving on a coastal highway"
           referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover object-center"
+          className="absolute inset-0 w-full h-full object-cover object-[center_30%]"
+          style={DAY_HERO ? undefined : { filter: 'brightness(1.55) saturate(1.25) contrast(1.02)' }}
         />
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              'linear-gradient(100deg, rgba(6,11,22,0.95) 0%, rgba(11,17,32,0.86) 48%, rgba(11,17,32,0.48) 100%)',
-          }}
-        />
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            background:
-              'radial-gradient(circle at 20% 25%, rgba(59,130,246,0.18), transparent 55%), radial-gradient(circle at 75% 75%, rgba(6,182,212,0.12), transparent 50%)',
-          }}
-        />
+        {/* Daylight grade for the fallback dusk photo only; a real daytime photo needs none */}
+        {!DAY_HERO && <div className="absolute inset-0 pointer-events-none mix-blend-screen" style={{ background: 'linear-gradient(180deg, rgba(96,176,255,0.62) 0%, rgba(125,196,255,0.34) 46%, rgba(255,255,255,0.0) 78%)' }} />}
+        {/* Very light reading scrim at the left edge only */}
+        <div className="absolute inset-0 pointer-events-none" style={{ background: DAY_HERO ? 'linear-gradient(95deg, rgba(8,30,70,0.5) 0%, rgba(8,30,70,0.2) 42%, rgba(8,30,70,0) 62%)' : 'linear-gradient(95deg, rgba(10,40,92,0.62) 0%, rgba(10,50,110,0.34) 38%, rgba(10,50,110,0.0) 66%)' }} />
 
         <div className="relative z-10 max-w-[1680px] w-full mx-auto px-7 py-20 grid grid-cols-12 gap-10 items-center">
-          <motion.div
-            initial={{ opacity: 0, y: 18 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.55, ease: 'easeOut' }}
-            className="col-span-7"
-          >
-            <p className="text-xs font-mono tracking-widest uppercase text-cyan-400 mb-4">
-              RouteIQ Fleet Intelligence Platform
+          <motion.div initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.55, ease: 'easeOut' }} className="col-span-7">
+            <p className="flex items-center gap-4 text-xs font-mono tracking-[0.2em] uppercase text-cyan-200 mb-5 [text-shadow:0_1px_8px_rgba(0,30,80,0.6)]">
+              <span>RouteIQ Fleet Intelligence Platform</span>
+              <span className="h-px w-24 bg-cyan-300/70" />
             </p>
-            <h1 className="font-display text-5xl font-bold tracking-tight text-white leading-[1.08] max-w-2xl">
-              Move Smarter. Manage Better. Drive the Future.
+            <h1 className="font-display text-6xl font-bold tracking-tight text-white leading-[1.05] max-w-3xl [text-shadow:0_2px_18px_rgba(0,30,80,0.55)]">
+              Move Smarter. Manage Better. <span className="text-cyan-300">Drive the Future.</span>
             </h1>
-            <p className="mt-5 text-base text-slate-300 leading-relaxed max-w-2xl">
-              RouteIQ brings your entire fleet operation into one intelligent platform. Monitor
-              vehicles, manage deliveries, optimize routes, and transform operational data into
-              smarter business decisions.
+            <p className="mt-6 text-lg text-white leading-relaxed max-w-2xl [text-shadow:0_1px_10px_rgba(0,30,80,0.7)]">
+              RouteIQ brings your entire fleet operation into one intelligent platform. Monitor vehicles, manage deliveries, optimize routes, and transform operational data into smarter business decisions.
             </p>
 
             <div className="mt-8 flex items-center gap-4">
-              <button
-                type="button"
-                onClick={() => onNavigate('overview')}
-                className="flex items-center gap-2.5 px-6 py-3.5 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white text-sm font-semibold shadow-lg shadow-blue-600/30 transition-all cursor-pointer"
-              >
+              <button type="button" onClick={() => onNavigate('overview')} className="flex items-center gap-2.5 px-7 py-4 rounded-lg bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-cyan-500 text-white text-sm font-semibold shadow-xl shadow-blue-500/40 transition-all cursor-pointer">
                 <span>Explore Our Platform</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
-
-              <button
-                type="button"
-                onClick={handleOpenDemoModal}
-                className="px-6 py-3.5 rounded-lg bg-[#172235]/85 hover:bg-[#1E293B] border border-slate-500/50 text-white text-sm font-semibold backdrop-blur-sm transition-colors cursor-pointer"
-              >
+              <button type="button" onClick={handleOpenDemoModal} className="px-7 py-4 rounded-lg bg-white/10 hover:bg-white/20 border border-white/80 text-white text-sm font-semibold backdrop-blur-sm transition-colors cursor-pointer">
                 Get Started
               </button>
             </div>
 
-            <div className="mt-10 pt-6 border-t border-slate-700/60 flex items-center gap-10 text-slate-300">
-              <div>
-                <p className="font-mono tabular-nums text-2xl font-bold text-white">
-                  {fleetStats.totalUnits}
-                </p>
-                <p className="text-xs text-slate-400 mt-0.5">Connected Fleet Units</p>
+            <div className="mt-12 pt-7 border-t border-white/25 flex items-center gap-9 text-white [text-shadow:0_1px_8px_rgba(0,30,80,0.6)]">
+              <div className="flex items-center gap-3.5">
+                <Truck className="w-9 h-9 text-sky-300" strokeWidth={1.6} />
+                <div><p className="font-display tabular-nums text-3xl font-bold leading-none">{fleetStats.totalUnits}</p><p className="text-sm text-white/90 mt-1.5">Connected Fleet Units</p></div>
               </div>
-              <div className="h-8 w-px bg-slate-700/70" />
-              <div>
-                <p className="font-mono tabular-nums text-2xl font-bold text-cyan-400">
-                  {fleetStats.onTimeRate}%
-                </p>
-                <p className="text-xs text-slate-400 mt-0.5">Corridor On-Time Delivery</p>
+              <div className="h-12 w-px bg-white/35" />
+              <div className="flex items-center gap-3.5">
+                <Clock className="w-9 h-9 text-emerald-300" strokeWidth={1.6} />
+                <div><p className="font-display tabular-nums text-3xl font-bold leading-none text-emerald-200">{fleetStats.onTimeRate}%</p><p className="text-sm text-white/90 mt-1.5">Corridor On-Time Delivery</p></div>
               </div>
-              <div className="h-8 w-px bg-slate-700/70" />
-              <div>
-                <p className="font-mono tabular-nums text-2xl font-bold text-white">
-                  {fleetStats.activeRoutes}
-                </p>
-                <p className="text-xs text-slate-400 mt-0.5">Active North American Lanes</p>
+              <div className="h-12 w-px bg-white/35" />
+              <div className="flex items-center gap-3.5">
+                <Route className="w-9 h-9 text-violet-300" strokeWidth={1.6} />
+                <div><p className="font-display tabular-nums text-3xl font-bold leading-none">{fleetStats.activeRoutes}</p><p className="text-sm text-white/90 mt-1.5">Active Lanes</p></div>
               </div>
             </div>
           </motion.div>
 
-          {/* Right Live Platform Command Preview */}
-          <motion.div
-            initial={{ opacity: 0, x: 20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.6, delay: 0.1, ease: 'easeOut' }}
-            className="col-span-5"
-          >
-            <div className="rounded-2xl bg-[#0B1120]/88 backdrop-blur-md border border-slate-700/70 p-6 shadow-2xl">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+          {/* Live platform snapshot */}
+          <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.6, delay: 0.1, ease: 'easeOut' }} className="col-span-5">
+            <div className="rounded-2xl bg-[#14305e]/90 backdrop-blur-md border border-white/15 p-7 shadow-2xl shadow-blue-950/40">
+              <div className="flex items-center justify-between pb-4">
                 <div>
-                  <p className="text-xs font-mono uppercase tracking-wider text-cyan-400">
-                    Live Operational Snapshot
-                  </p>
-                  <p className="text-base font-semibold text-white mt-0.5">
-                    Unified Corridor Telemetry
-                  </p>
+                  <p className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-cyan-200"><span className="w-2 h-2 rounded-full bg-emerald-400" />Live Operational Snapshot</p>
+                  <p className="text-xl font-semibold text-white mt-1.5">Unified Corridor Telemetry</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('live-tracking')}
-                  className="text-xs font-semibold text-blue-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
-                >
-                  <span>Live Map</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                <button type="button" onClick={() => onNavigate('live-tracking')} className="text-sm font-semibold text-sky-300 hover:text-white flex items-center gap-1.5 cursor-pointer"><span>Live Map</span><ArrowRight className="w-4 h-4" /></button>
               </div>
-
-              <div className="grid grid-cols-2 gap-3.5 mt-5">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('vehicles')}
-                  className="text-left p-4 rounded-xl bg-[#172235]/90 hover:bg-[#1E293B] border border-slate-700/70 transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs text-slate-400">Fleet Ready</span>
-                    <Truck className="w-4 h-4 text-blue-400" />
-                  </div>
-                  <p className="font-mono tabular-nums text-xl font-bold text-white">
-                    {fleetStats.activeVehicles} / {fleetStats.totalUnits}
-                  </p>
-                  <p className="text-[11px] text-emerald-400 mt-1">All vehicle classes active</p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onNavigate('deliveries')}
-                  className="text-left p-4 rounded-xl bg-[#172235]/90 hover:bg-[#1E293B] border border-slate-700/70 transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs text-slate-400">Managed Shipments</span>
-                    <Package className="w-4 h-4 text-cyan-400" />
-                  </div>
-                  <p className="font-mono tabular-nums text-xl font-bold text-white">
-                    {fleetStats.totalDeliveries}
-                  </p>
-                  <p className="text-[11px] text-cyan-400 mt-1">SLA telemetry verified</p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onNavigate('maintenance')}
-                  className="text-left p-4 rounded-xl bg-[#172235]/90 hover:bg-[#1E293B] border border-slate-700/70 transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs text-slate-400">Active Service Bays</span>
-                    <Wrench className="w-4 h-4 text-amber-400" />
-                  </div>
-                  <p className="font-mono tabular-nums text-xl font-bold text-white">
-                    {fleetStats.openMaint} Orders
-                  </p>
-                  <p className="text-[11px] text-amber-400 mt-1">Preventive schedule tracked</p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onNavigate('fuel')}
-                  className="text-left p-4 rounded-xl bg-[#172235]/90 hover:bg-[#1E293B] border border-slate-700/70 transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs text-slate-400">Mean Economy</span>
-                    <Fuel className="w-4 h-4 text-emerald-400" />
-                  </div>
-                  <p className="font-mono tabular-nums text-xl font-bold text-white">
-                    {fleetStats.avgMpg} MPG
-                  </p>
-                  <p className="text-[11px] text-slate-400 mt-1">Diesel &amp; EV combined</p>
-                </button>
+              <div className="grid grid-cols-2 gap-4">
+                {([
+                  ['vehicles', 'Fleet Ready', Truck, 'text-sky-300', `${fleetStats.activeVehicles} / ${fleetStats.totalUnits}`, 'Vehicles available for work', 'text-emerald-300'],
+                  ['deliveries', 'Managed Shipments', Package, 'text-cyan-300', `${fleetStats.totalDeliveries}`, 'Delivery lifecycle tracked', 'text-sky-300'],
+                  ['maintenance', 'Active Service Bays', Wrench, 'text-amber-300', `${fleetStats.openMaint} Orders`, 'Preventive schedule tracked', 'text-amber-300'],
+                  ['fuel', 'Mean Economy', Fuel, 'text-emerald-300', `${fleetStats.avgMpg} MPG`, 'Diesel & EV combined', 'text-emerald-300'],
+                ] as const).map(([target, label, Icon, iconTone, value, note, noteTone]) => (
+                  <button key={target} type="button" onClick={() => onNavigate(target)} className="text-left p-4 rounded-xl bg-white/10 hover:bg-white/[0.17] border border-white/20 transition-colors cursor-pointer">
+                    <div className="flex items-center gap-3">
+                      <Icon className={`w-9 h-9 ${iconTone}`} strokeWidth={1.5} />
+                      <span className="text-sm text-white/90">{label}</span>
+                    </div>
+                    <p className="font-display tabular-nums text-3xl font-bold text-white mt-2.5">{value}</p>
+                    <p className={`text-xs mt-1.5 flex items-center gap-1.5 ${noteTone}`}><span className="w-1.5 h-1.5 rounded-full bg-current" />{note}</p>
+                  </button>
+                ))}
               </div>
             </div>
           </motion.div>

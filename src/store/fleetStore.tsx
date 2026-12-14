@@ -20,6 +20,14 @@ import {
   LeaveType,
   DriverEmployment,
   CustomerDelivery,
+  Customer,
+  CustomerType,
+  CustomerStatus,
+  CustomerFeedback,
+  DeliveryStatus,
+  FeedbackResolution,
+  ProofOfDelivery,
+  ServiceAgreement,
   Dispatch,
   DispatchPriority,
   FleetDriver,
@@ -44,6 +52,8 @@ import { ETB_PER_USD, kmToMiles, kgToLbs } from '../data/seed/helpers';
 import { buildGeofences } from '../data/seed/tracking';
 import { buildIncidents, buildTraining, buildLeaves, buildFeedback, enrichDrivers } from '../data/seed/safety';
 import { buildDocuments } from '../data/seed/documents';
+import { buildAgreements, buildCustomerFeedback, buildCustomers, enrichDeliveries } from '../data/seed/customers';
+import { NEXT_DELIVERY, STATUS_MESSAGE, makeMessage } from '../lib/delivery';
 import { DEFAULT_DOCUMENT_SETTINGS, EXPIRING_CATEGORIES, ACCEPTED_MIME, MAX_FILE_KB } from '../lib/documents';
 import { NEXT_STATUS } from '../lib/safety';
 import { Formatter, makeFormatter } from '../lib/format';
@@ -60,6 +70,8 @@ export function createInitialState(now = new Date()): FleetState {
   const enriched = enrichDrivers(seed.drivers, seed.vehicles, now);
   seed.drivers = enriched.drivers;
   seed.vehicles = enriched.vehicles;
+  const customers = buildCustomers(now);
+  seed.deliveries = enrichDeliveries(seed.deliveries, customers, seed.hubs, now);
   return {
     version: STATE_VERSION,
     seededAt: now.toISOString(),
@@ -89,6 +101,9 @@ export function createInitialState(now = new Date()): FleetState {
     training: buildTraining(seed.drivers, now),
     leaves: buildLeaves(seed.drivers, now),
     driverFeedback: buildFeedback(seed.drivers, seed.deliveries, now),
+    customers,
+    agreements: buildAgreements(customers, now),
+    customerFeedback: buildCustomerFeedback(seed.deliveries, customers, now),
   };
 }
 
@@ -136,6 +151,14 @@ function loadState(): FleetState {
           const employment = seed.employment === 'On Leave' && idle ? 'On Leave' : 'Active';
           return { ...d, address: seed.address, email: seed.email, jobTitle: seed.jobTitle, employmentType: seed.employmentType, emergencyContactName: seed.emergencyContactName, emergencyContactPhone: seed.emergencyContactPhone, employment, employmentReason: employment === 'On Leave' ? seed.employmentReason : undefined, employmentAt: employment === 'On Leave' ? seed.employmentAt : undefined };
         });
+        // Deliveries saved by an older update: link them to customers and copy the lifecycle history from the matching seeded delivery.
+        merged.deliveries = merged.deliveries.map((d) => {
+          if (d.history) return d;
+          const seed = defaults.deliveries.find((x) => x.id === d.id);
+          const cust = merged.customers.find((c) => c.name === d.customerName);
+          if (seed) return { ...seed, ...d, customerId: seed.customerId, packageName: seed.packageName, pickupAddress: seed.pickupAddress, destinationAddress: seed.destinationAddress, recipientName: seed.recipientName, recipientPhone: seed.recipientPhone, fragile: seed.fragile, handling: seed.handling, attempts: d.status === seed.status ? seed.attempts : undefined, pod: d.status === 'Delivered' ? seed.pod : undefined, history: d.status === seed.status ? seed.history : [...(seed.history ?? []), { at: d.deliveredAt ?? new Date().toISOString(), status: d.status }], messages: seed.messages };
+          return { ...d, customerId: cust?.id, history: [{ at: d.createdAt ?? merged.activities[0]?.at ?? new Date().toISOString(), status: 'Created' as const }], messages: [] };
+        });
         return { ...merged, seededAt: new Date(new Date(seededAt).getTime() + days * DAY_MS).toISOString() };
       }
     }
@@ -147,6 +170,46 @@ function loadState(): FleetState {
 
 export type Result<T = unknown> = { ok: true; data?: T } | { ok: false; error: string; errors?: string[] };
 const fail = (error: string, errors?: string[]): Result<never> => ({ ok: false, error, errors });
+
+/** Builds the dispatch and route for a set of deliveries without touching state, so callers can validate before committing. */
+function planDispatch(st: FleetState, i: DispatchCreateInput): Result<{ dispatchRec: Dispatch; route: FreightRoute }> {
+  const nowIso = () => new Date().toISOString();
+  const v = validateDispatch(st, i);
+  if (v.errors.length) return fail(v.errors[0], v.errors);
+  const vehicle = st.vehicles.find((x) => x.id === i.vehicleId)!;
+  const driver = st.drivers.find((x) => x.id === i.driverId)!;
+  const deliveries = i.deliveryIds.map((id) => st.deliveries.find((d) => d.id === id)!);
+  const dispatchId = nextId('DSP-', st.dispatches.map((d) => d.id), 2400);
+  const routeId = nextId('RT-', st.routes.map((r) => r.id), 4091);
+  const route = buildRoute({
+    routeId,
+    vehicle,
+    driver,
+    hubs: st.hubs,
+    stopHubIds: [i.originHubId, i.destinationHubId],
+    departure: new Date(i.scheduledDeparture),
+    status: 'Scheduled',
+    dispatchId,
+    cargo: deliveries[0]?.cargoSummary.split(' (')[0],
+    loadFactorPct: Math.min(99, Math.round((deliveries.reduce((sum, d) => sum + d.weightLbs / 2.20462, 0) / Math.max(1, vehicleCapacityKg(vehicle))) * 100)),
+  });
+  const dispatchRec = buildDispatchRecord({
+    id: dispatchId,
+    reference: `DSP-2026-${dispatchId.slice(4).padStart(4, '0')}`,
+    route,
+    deliveries,
+    vehicle,
+    driver,
+    originHubId: i.originHubId,
+    destinationHubId: i.destinationHubId,
+    priority: i.priority,
+    departure: new Date(i.scheduledDeparture).toISOString(),
+    arrival: new Date(i.expectedArrival).toISOString(),
+    instructions: i.instructions,
+    createdAt: nowIso(),
+  });
+  return { ok: true, data: { dispatchRec, route } };
+}
 
 export interface VehicleInput {
   registrationNumber: string;
@@ -256,7 +319,41 @@ export interface DeliveryInput {
   temperature: string;
   priority: CustomerDelivery['priority'];
   slaAt: string;
+  /** Update 5 wizard fields (all optional so older callers keep working). */
+  customerId?: string;
+  description?: string;
+  dimensions?: string;
+  handling?: string[];
+  fragile?: boolean;
+  pickupAddress?: string;
+  destinationAddress?: string;
+  recipientName?: string;
+  recipientPhone?: string;
+  scheduledPickupAt?: string;
+  vehicleId?: string;
+  driverId?: string;
 }
+
+export interface CustomerInput {
+  name: string;
+  type: CustomerType;
+  contactPerson: string;
+  phone: string;
+  email: string;
+  address: string;
+  city: string;
+  notes?: string;
+}
+export interface AgreementInput {
+  customerId: string;
+  serviceType: string;
+  startDate: string;
+  endDate: string;
+  valueUsd: number;
+  conditions: string;
+  document?: DocumentFile;
+}
+export interface PodInput { recipientName: string; signatureDataUrl?: string; photo?: DocumentFile; notes?: string }
 
 export interface DispatchCreateInput {
   deliveryIds: string[];
@@ -340,6 +437,21 @@ export interface FleetActions {
   addDriver: (input: DriverInput) => Result<FleetDriver>;
   assignDriver: (vehicleId: string, driverId: string | null) => Result;
   createDelivery: (input: DeliveryInput) => Result<CustomerDelivery>;
+  advanceDelivery: (id: string, status: DeliveryStatus, note?: string) => Result;
+  recordProofOfDelivery: (id: string, input: PodInput) => Result;
+  failDelivery: (id: string, reason: string, notes?: string) => Result;
+  rescheduleDelivery: (id: string, slaAt: string, note?: string) => Result;
+  returnDelivery: (id: string, note?: string) => Result;
+  cancelDelivery: (id: string, reason: string) => Result;
+  sendDeliveryMessage: (id: string, channel: 'SMS' | 'Email', subject: string, body: string) => Result;
+  registerCustomer: (input: CustomerInput) => Result<Customer>;
+  updateCustomer: (id: string, input: Partial<CustomerInput>) => Result;
+  setCustomerStatus: (id: string, status: CustomerStatus, reason?: string) => Result;
+  addAgreement: (input: AgreementInput) => Result<ServiceAgreement>;
+  terminateAgreement: (id: string, reason: string) => Result;
+  addAgreementDocument: (id: string, file: DocumentFile) => Result;
+  addCustomerFeedback: (input: { customerId: string; deliveryId?: string; rating: number; comment: string }) => Result<CustomerFeedback>;
+  resolveCustomerFeedback: (id: string, resolution: FeedbackResolution, note?: string) => Result;
   validateDispatchInput: (input: DispatchCreateInput) => ValidationResult;
   createDispatch: (input: DispatchCreateInput) => Result<Dispatch>;
   approveDispatch: (id: string) => Result;
@@ -604,79 +716,293 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createDelivery: (i) => {
         const st = s();
         const errs: string[] = [];
-        if (!i.customerName.trim()) errs.push('Customer name is required.');
-        if (!i.packageName.trim()) errs.push('Package description is required.');
+        const customer = i.customerId ? st.customers.find((c) => c.id === i.customerId) : st.customers.find((c) => c.name.toLowerCase() === i.customerName.trim().toLowerCase());
+        if (!i.customerName.trim() && !customer) errs.push('Customer name is required.');
+        if (customer && customer.status !== 'Active') errs.push(`${customer.name} is ${customer.status} and cannot receive new deliveries.`);
+        if (!i.packageName.trim()) errs.push('Package name is required.');
         if (!(i.weightKg > 0)) errs.push('Weight must be greater than zero.');
         if (!(i.quantity > 0)) errs.push('Quantity must be at least 1.');
         if (!i.originHubId || !i.destinationHubId) errs.push('Select pickup and destination hubs.');
         else if (i.originHubId === i.destinationHubId) errs.push('Pickup and destination must differ.');
         if (!i.slaAt) errs.push('Choose a delivery deadline.');
+        else if (Number.isNaN(new Date(i.slaAt).getTime())) errs.push('The delivery deadline is not a valid date.');
+        if (i.scheduledPickupAt && i.slaAt && new Date(i.scheduledPickupAt).getTime() >= new Date(i.slaAt).getTime()) errs.push('Pickup must be before the delivery deadline.');
+        if ((i.vehicleId && !i.driverId) || (!i.vehicleId && i.driverId)) errs.push('Choose both a vehicle and a driver, or neither.');
         if (errs.length) return fail(errs[0], errs);
         const origin = st.hubs.find((h) => h.id === i.originHubId)!;
         const dest = st.hubs.find((h) => h.id === i.destinationHubId)!;
         const sla = new Date(i.slaAt);
+        const at = nowIso();
+        const handling = [...(i.handling ?? [])];
+        if (i.fragile && !handling.includes('Fragile')) handling.push('Fragile');
         const delivery: CustomerDelivery = {
           id: nextId('DEL-', st.deliveries.map((d) => d.id), 9040),
           trackingNumber: `RQ-${Math.floor(80000 + Math.random() * 19999)}-ET`,
-          customerName: i.customerName.trim(),
+          customerName: customer?.name ?? i.customerName.trim(),
+          customerId: customer?.id,
           routeId: '',
           originCity: origin.city,
           destinationCity: dest.city,
           cargoSummary: `${i.packageName.trim()} (${i.quantity} units)`,
+          packageName: i.packageName.trim(),
+          description: i.description?.trim() || undefined,
+          dimensions: i.dimensions?.trim() || undefined,
+          handling: handling.length ? handling : undefined,
+          fragile: i.fragile || undefined,
           weightLbs: kgToLbs(i.weightKg),
           tempRequirement: i.temperature.trim() || 'Ambient',
           slaWindow: `${sla.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${sla.toTimeString().slice(0, 5)}`,
+          slaAt: sla.toISOString(),
+          scheduledPickupAt: i.scheduledPickupAt ? new Date(i.scheduledPickupAt).toISOString() : undefined,
           status: 'Pending',
           priority: i.priority,
           dispatchId: '',
-          createdAt: nowIso(),
+          createdAt: at,
           quantity: i.quantity,
           contactPhone: i.contactPhone,
+          recipientName: i.recipientName?.trim() || customer?.contactPerson,
+          recipientPhone: i.recipientPhone?.trim() || i.contactPhone || customer?.phone,
+          pickupAddress: i.pickupAddress?.trim() || `${origin.name}, ${origin.city}`,
+          destinationAddress: i.destinationAddress?.trim() || `${dest.name}, ${dest.city}`,
           originHubId: origin.id,
           destinationHubId: dest.id,
+          history: [{ at, status: 'Created', note: 'Delivery request recorded' }],
+          messages: [],
         };
-        dispatch({ type: 'CREATE_DELIVERY', delivery, at: nowIso() });
-        return { ok: true, data: delivery };
+        let plan: { dispatchRec: Dispatch; route: FreightRoute } | undefined;
+        if (i.vehicleId && i.driverId) {
+          const res = planDispatch({ ...st, deliveries: [delivery, ...st.deliveries] }, {
+            deliveryIds: [delivery.id], vehicleId: i.vehicleId, driverId: i.driverId, originHubId: origin.id, destinationHubId: dest.id,
+            scheduledDeparture: i.scheduledPickupAt || new Date(Date.now() + 3600000).toISOString(), expectedArrival: sla.toISOString(),
+            priority: i.priority === 'Standard' ? 'Standard' : i.priority === 'Priority' ? 'High' : 'Urgent',
+          });
+          if (!res.ok) return fail(res.error, res.errors);
+          plan = res.data;
+        }
+        dispatch({ type: 'CREATE_DELIVERY', delivery, at });
+        if (plan) dispatch({ type: 'CREATE_DISPATCH', dispatch: plan.dispatchRec, route: plan.route, at });
+        const created = plan ? { ...delivery, status: 'Assigned' as const, dispatchId: plan.dispatchRec.id, vehicleId: i.vehicleId, driverId: i.driverId } : delivery;
+        if (plan) {
+          const [subject, text] = STATUS_MESSAGE.Assigned!;
+          dispatch({ type: 'PATCH_DELIVERY', id: delivery.id, patch: {}, event: { at, status: 'Assigned', note: `Dispatch ${plan.dispatchRec.reference}` }, messages: [makeMessage(created, customer, subject, text.replace('{t}', delivery.trackingNumber), 'SMS', at, 1)], at });
+        }
+        return { ok: true, data: created };
+      },
+
+      advanceDelivery: (id, status, note) => {
+        const d = s().deliveries.find((x) => x.id === id);
+        if (!d) return fail('Delivery not found.');
+        if (status === 'Delivered') return fail('Record proof of delivery to complete a delivery.');
+        if (status === 'Failed') return fail('Use "Mark failed" so a reason is recorded.');
+        if (status === 'Cancelled') return fail('Use Cancel delivery so a reason is recorded.');
+        if (!NEXT_DELIVERY[d.status].includes(status)) return fail(`${d.id} is ${d.status} and cannot move to ${status}.`);
+        const at = nowIso();
+        const cust = s().customers.find((c) => c.id === d.customerId);
+        const m = STATUS_MESSAGE[status];
+        dispatch({ type: 'PATCH_DELIVERY', id, patch: { status }, event: { at, status, note }, messages: m ? [makeMessage(d, cust, m[0], m[1].replace('{t}', d.trackingNumber), 'SMS', at, 1)] : [], title: `${d.id} ${status.toLowerCase()}`, detail: `${d.customerName} · ${d.originCity} → ${d.destinationCity}`, notify: status === 'Delayed', severity: 'Medium', at });
+        return { ok: true };
+      },
+
+      recordProofOfDelivery: (id, i) => {
+        const d = s().deliveries.find((x) => x.id === id);
+        if (!d) return fail('Delivery not found.');
+        const canComplete = ['In Transit', 'Out for Delivery', 'Delayed', 'At Risk'].includes(d.status);
+        if (!canComplete && !(d.status === 'Delivered' && !d.pod)) return fail(`${d.id} is ${d.status}; proof of delivery cannot be recorded now.`);
+        const errs: string[] = [];
+        if (!i.recipientName.trim()) errs.push('Recipient name is required.');
+        if (!i.signatureDataUrl) errs.push('Capture the recipient signature.');
+        if (errs.length) return fail(errs[0], errs);
+        const at = nowIso();
+        const pod: ProofOfDelivery = { recipientName: i.recipientName.trim(), deliveredAt: at, signatureDataUrl: i.signatureDataUrl, photo: i.photo, notes: i.notes?.trim() || undefined, confirmation: 'Confirmed' };
+        const cust = s().customers.find((c) => c.id === d.customerId);
+        const first = d.status !== 'Delivered';
+        const onTime = first ? (d.slaAt ? Date.parse(at) <= Date.parse(d.slaAt) : d.onTime ?? true) : d.onTime;
+        const m = STATUS_MESSAGE.Delivered!;
+        dispatch({
+          type: 'PATCH_DELIVERY', id, patch: first ? { status: 'Delivered', deliveredAt: at, onTime, pod, attempts: [...(d.attempts ?? []), { at, outcome: 'Delivered' }] } : { pod },
+          event: { at, status: first ? 'Delivered' : 'POD recorded', note: `Received by ${pod.recipientName}` },
+          messages: first ? [makeMessage(d, cust, m[0], m[1].replace('{t}', d.trackingNumber), 'SMS', at, 1), makeMessage(d, cust, 'Proof of delivery', `Proof of delivery for ${d.trackingNumber}, signed by ${pod.recipientName}.`, 'Email', at, 2)] : [],
+          title: `${d.id} delivered`, detail: `${d.customerName} · received by ${pod.recipientName}`, at,
+        });
+        return { ok: true };
+      },
+
+      failDelivery: (id, reason, notes) => {
+        const d = s().deliveries.find((x) => x.id === id);
+        if (!d) return fail('Delivery not found.');
+        if (!NEXT_DELIVERY[d.status].includes('Failed')) return fail(`${d.id} is ${d.status} and cannot be marked failed.`);
+        if (!reason.trim()) return fail('Choose a failure reason.');
+        const at = nowIso();
+        const cust = s().customers.find((c) => c.id === d.customerId);
+        const m = STATUS_MESSAGE.Failed!;
+        dispatch({
+          type: 'PATCH_DELIVERY', id, patch: { status: 'Failed', failureReason: reason, onTime: false, attempts: [...(d.attempts ?? []), { at, outcome: 'Failed', reason, notes: notes?.trim() || undefined }] },
+          event: { at, status: 'Failed', note: reason }, messages: [makeMessage(d, cust, m[0], `${m[1].replace('{t}', d.trackingNumber)} Reason: ${reason}.`, 'SMS', at, 1)],
+          title: `${d.id} delivery failed`, detail: `${d.customerName} · ${reason}`, notify: true, severity: 'High', at,
+        });
+        return { ok: true };
+      },
+
+      rescheduleDelivery: (id, slaAt, note) => {
+        const d = s().deliveries.find((x) => x.id === id);
+        if (!d) return fail('Delivery not found.');
+        if (d.status !== 'Failed') return fail('Only failed deliveries can be rescheduled.');
+        const when = new Date(slaAt);
+        if (Number.isNaN(when.getTime())) return fail('Choose a new delivery date and time.');
+        if (when.getTime() < Date.now()) return fail('The new delivery time must be in the future.');
+        const at = nowIso();
+        const cust = s().customers.find((c) => c.id === d.customerId);
+        dispatch({
+          type: 'PATCH_DELIVERY', id,
+          patch: { status: 'Pending', dispatchId: '', routeId: '', vehicleId: undefined, driverId: undefined, slaAt: when.toISOString(), slaWindow: `${when.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${when.toTimeString().slice(0, 5)}`, failureReason: undefined, onTime: undefined },
+          event: { at, status: 'Rescheduled', note: note?.trim() || `New deadline ${when.toLocaleString()}` },
+          messages: [makeMessage(d, cust, 'Delivery rescheduled', `Your delivery ${d.trackingNumber} was rescheduled to ${when.toLocaleString()}.`, 'SMS', at, 1)],
+          title: `${d.id} rescheduled`, detail: `${d.customerName} · back in the unassigned list`, at,
+        });
+        return { ok: true };
+      },
+
+      returnDelivery: (id, note) => {
+        const d = s().deliveries.find((x) => x.id === id);
+        if (!d) return fail('Delivery not found.');
+        if (d.status !== 'Failed') return fail('Only failed deliveries can be returned to origin.');
+        const at = nowIso();
+        const cust = s().customers.find((c) => c.id === d.customerId);
+        const m = STATUS_MESSAGE.Returned!;
+        dispatch({ type: 'PATCH_DELIVERY', id, patch: { status: 'Returned' }, event: { at, status: 'Returned', note: note?.trim() || `Return to ${d.originCity}` }, messages: [makeMessage(d, cust, m[0], m[1].replace('{t}', d.trackingNumber), 'SMS', at, 1)], title: `${d.id} returned to origin`, detail: d.customerName, at });
+        return { ok: true };
+      },
+
+      cancelDelivery: (id, reason) => {
+        const d = s().deliveries.find((x) => x.id === id);
+        if (!d) return fail('Delivery not found.');
+        if (d.status === 'Assigned') return fail(`${d.id} is part of dispatch ${d.dispatchId}. Cancel that dispatch first, then cancel the delivery.`);
+        if (d.status !== 'Pending') return fail(`${d.id} is ${d.status} and cannot be cancelled.`);
+        if (!reason.trim()) return fail('Enter a cancellation reason.');
+        const at = nowIso();
+        const cust = s().customers.find((c) => c.id === d.customerId);
+        const m = STATUS_MESSAGE.Cancelled!;
+        dispatch({ type: 'PATCH_DELIVERY', id, patch: { status: 'Cancelled', cancelReason: reason.trim() }, event: { at, status: 'Cancelled', note: reason.trim() }, messages: [makeMessage(d, cust, m[0], m[1].replace('{t}', d.trackingNumber), 'SMS', at, 1)], title: `${d.id} cancelled`, detail: `${d.customerName} · ${reason.trim()}`, at });
+        return { ok: true };
+      },
+
+      sendDeliveryMessage: (id, channel, subject, body) => {
+        const d = s().deliveries.find((x) => x.id === id);
+        if (!d) return fail('Delivery not found.');
+        if (!subject.trim() || !body.trim()) return fail('Enter a subject and a message.');
+        const at = nowIso();
+        const cust = s().customers.find((c) => c.id === d.customerId);
+        if (channel === 'Email' && !cust?.email) return fail('This customer has no email address on file.');
+        dispatch({ type: 'PATCH_DELIVERY', id, patch: {}, messages: [makeMessage(d, cust, subject.trim(), body.trim(), channel, at, 1)], at });
+        return { ok: true };
+      },
+
+      registerCustomer: (i) => {
+        const st = s();
+        const errs: string[] = [];
+        if (!i.name.trim()) errs.push('Customer name is required.');
+        else if (st.customers.some((c) => c.name.toLowerCase() === i.name.trim().toLowerCase())) errs.push(`A customer named "${i.name.trim()}" already exists.`);
+        if (!i.contactPerson.trim()) errs.push('Contact person is required.');
+        if (!/^\+?[0-9 ()-]{7,}$/.test(i.phone.trim())) errs.push('Enter a valid phone number.');
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(i.email.trim())) errs.push('Enter a valid email address.');
+        if (!i.city.trim()) errs.push('City is required.');
+        if (!i.address.trim()) errs.push('Address is required.');
+        if (errs.length) return fail(errs[0], errs);
+        const at = nowIso();
+        const customer: Customer = { id: nextId('CUS-', st.customers.map((c) => c.id), 1000), name: i.name.trim(), type: i.type, contactPerson: i.contactPerson.trim(), phone: i.phone.trim(), email: i.email.trim(), address: i.address.trim(), city: i.city.trim(), status: 'Active', registeredAt: at.slice(0, 10), notes: i.notes?.trim() || undefined };
+        dispatch({ type: 'ADD_CUSTOMER', customer, at });
+        return { ok: true, data: customer };
+      },
+
+      updateCustomer: (id, i) => {
+        const st = s();
+        const c = st.customers.find((x) => x.id === id);
+        if (!c) return fail('Customer not found.');
+        const errs: string[] = [];
+        if (i.name !== undefined) {
+          if (!i.name.trim()) errs.push('Customer name is required.');
+          else if (st.customers.some((x) => x.id !== id && x.name.toLowerCase() === i.name!.trim().toLowerCase())) errs.push(`A customer named "${i.name.trim()}" already exists.`);
+        }
+        if (i.phone !== undefined && !/^\+?[0-9 ()-]{7,}$/.test(i.phone.trim())) errs.push('Enter a valid phone number.');
+        if (i.email !== undefined && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(i.email.trim())) errs.push('Enter a valid email address.');
+        if (errs.length) return fail(errs[0], errs);
+        const patch: Partial<Customer> = {};
+        (Object.keys(i) as Array<keyof CustomerInput>).forEach((k) => { const v = i[k]; if (typeof v === 'string') (patch as Record<string, unknown>)[k] = v.trim(); });
+        dispatch({ type: 'UPDATE_CUSTOMER', id, patch });
+        // Keep denormalised names on deliveries in step so lists and search stay consistent.
+        if (patch.name && patch.name !== c.name) st.deliveries.filter((d) => d.customerId === id).forEach((d) => dispatch({ type: 'PATCH_DELIVERY', id: d.id, patch: { customerName: patch.name! }, at: nowIso() }));
+        return { ok: true };
+      },
+
+      setCustomerStatus: (id, status, reason) => {
+        const c = s().customers.find((x) => x.id === id);
+        if (!c) return fail('Customer not found.');
+        if (c.status === status) return fail(`${c.name} is already ${status}.`);
+        if (status !== 'Active' && !reason?.trim()) return fail('Enter a reason.');
+        const note = status === 'Active' ? undefined : `${status}: ${reason!.trim()}`;
+        dispatch({ type: 'UPDATE_CUSTOMER', id, patch: { status, notes: note ?? c.notes } });
+        return { ok: true };
+      },
+
+      addAgreement: (i) => {
+        const st = s();
+        const c = st.customers.find((x) => x.id === i.customerId);
+        const errs: string[] = [];
+        if (!c) errs.push('Choose a customer.');
+        if (!i.serviceType.trim()) errs.push('Service type is required.');
+        if (!i.startDate || !i.endDate) errs.push('Start and end dates are required.');
+        else if (i.endDate <= i.startDate) errs.push('The end date must be after the start date.');
+        if (!(i.valueUsd > 0)) errs.push('Contract value must be greater than zero.');
+        if (errs.length) return fail(errs[0], errs);
+        const n = st.agreements.length + 1;
+        const agreement: ServiceAgreement = {
+          id: nextId('AGR-', st.agreements.map((a) => a.id), 0), reference: `SA-${i.startDate.slice(0, 4)}-${String(n).padStart(3, '0')}`, customerId: i.customerId, serviceType: i.serviceType.trim(), startDate: i.startDate, endDate: i.endDate,
+          valueUsd: i.valueUsd, conditions: i.conditions.trim(), status: i.startDate > new Date().toISOString().slice(0, 10) ? 'Pending' : 'Active', documents: i.document ? [i.document] : [],
+        };
+        dispatch({ type: 'ADD_AGREEMENT', agreement });
+        return { ok: true, data: agreement };
+      },
+
+      terminateAgreement: (id, reason) => {
+        const a = s().agreements.find((x) => x.id === id);
+        if (!a) return fail('Agreement not found.');
+        if (a.status === 'Terminated') return fail('This agreement is already terminated.');
+        if (!reason.trim()) return fail('Enter a reason.');
+        dispatch({ type: 'UPDATE_AGREEMENT', id, patch: { status: 'Terminated', conditions: `${a.conditions}\nTerminated: ${reason.trim()}` } });
+        return { ok: true };
+      },
+
+      addAgreementDocument: (id, file) => {
+        const a = s().agreements.find((x) => x.id === id);
+        if (!a) return fail('Agreement not found.');
+        dispatch({ type: 'UPDATE_AGREEMENT', id, patch: { documents: [...a.documents, file] } });
+        return { ok: true };
+      },
+
+      addCustomerFeedback: (i) => {
+        const st = s();
+        if (!st.customers.some((c) => c.id === i.customerId)) return fail('Choose a customer.');
+        if (!(i.rating >= 1 && i.rating <= 5)) return fail('Choose a rating from 1 to 5.');
+        if (!i.comment.trim()) return fail('Enter the feedback.');
+        const feedback: CustomerFeedback = { id: nextId('CFB-', st.customerFeedback.map((f) => f.id), 0), customerId: i.customerId, deliveryId: i.deliveryId || undefined, rating: i.rating, comment: i.comment.trim(), at: nowIso(), resolution: i.rating <= 3 ? 'Open' : 'Resolved' };
+        dispatch({ type: 'ADD_CUSTOMER_FEEDBACK', feedback });
+        return { ok: true, data: feedback };
+      },
+
+      resolveCustomerFeedback: (id, resolution, note) => {
+        const f = s().customerFeedback.find((x) => x.id === id);
+        if (!f) return fail('Feedback not found.');
+        if (resolution === 'Resolved' && !note?.trim()) return fail('Describe how the issue was resolved.');
+        dispatch({ type: 'UPDATE_CUSTOMER_FEEDBACK', id, patch: { resolution, resolutionNote: note?.trim() || f.resolutionNote } });
+        return { ok: true };
       },
 
       validateDispatchInput: (i) => validateDispatch(s(), i),
 
       createDispatch: (i) => {
-        const st = s();
-        const v = validateDispatch(st, i);
-        if (v.errors.length) return fail(v.errors[0], v.errors);
-        const vehicle = st.vehicles.find((x) => x.id === i.vehicleId)!;
-        const driver = st.drivers.find((x) => x.id === i.driverId)!;
-        const deliveries = i.deliveryIds.map((id) => st.deliveries.find((d) => d.id === id)!);
-        const dispatchId = nextId('DSP-', st.dispatches.map((d) => d.id), 2400);
-        const routeId = nextId('RT-', st.routes.map((r) => r.id), 4091);
-        const route = buildRoute({
-          routeId,
-          vehicle,
-          driver,
-          hubs: st.hubs,
-          stopHubIds: [i.originHubId, i.destinationHubId],
-          departure: new Date(i.scheduledDeparture),
-          status: 'Scheduled',
-          dispatchId,
-          cargo: deliveries[0]?.cargoSummary.split(' (')[0],
-          loadFactorPct: Math.min(99, Math.round((deliveries.reduce((sum, d) => sum + d.weightLbs / 2.20462, 0) / Math.max(1, vehicleCapacityKg(vehicle))) * 100)),
-        });
-        const dispatchRec = buildDispatchRecord({
-          id: dispatchId,
-          reference: `DSP-2026-${dispatchId.slice(4).padStart(4, '0')}`,
-          route,
-          deliveries,
-          vehicle,
-          driver,
-          originHubId: i.originHubId,
-          destinationHubId: i.destinationHubId,
-          priority: i.priority,
-          departure: new Date(i.scheduledDeparture).toISOString(),
-          arrival: new Date(i.expectedArrival).toISOString(),
-          instructions: i.instructions,
-          createdAt: nowIso(),
-        });
+        const plan = planDispatch(s(), i);
+        if (!plan.ok) return plan;
+        const { dispatchRec, route } = plan.data!;
         dispatch({ type: 'CREATE_DISPATCH', dispatch: dispatchRec, route, at: nowIso() });
         return { ok: true, data: dispatchRec };
       },

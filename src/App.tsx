@@ -21,9 +21,7 @@ import {
   AiIntelligenceView,
   CostManagementView,
 } from './components/modules/IntelligenceModules';
-import {
-  DeliveryManagementView,
-} from './components/modules/OperationsModules';
+import { DeliveryManagementView } from './components/modules/DeliveryManagementView';
 import { DriverManagementView } from './components/modules/DriverManagementView';
 import { VehicleManagementView } from './components/modules/VehicleManagementView';
 import {
@@ -176,8 +174,6 @@ function AppShell() {
   const handleUpdateVehicle = (vehicle: FleetVehicle) => dispatch({ type: 'UPDATE_VEHICLE', vehicle });
   const handleUpdateDriverStatus = (id: string, status: DriverDutyStatus) =>
     dispatch({ type: 'UPDATE_DRIVER_STATUS', id, status });
-  const handleUpdateDeliveryStatus = (id: string, status: DeliveryStatus) =>
-    dispatch({ type: 'UPDATE_DELIVERY_STATUS', id, status, at: nowIso() });
 
   const handleCompleteMaintenance = (
     id: string,
@@ -290,12 +286,7 @@ function AppShell() {
 
       {/* 5. DELIVERY MANAGEMENT */}
       {activeSection === 'deliveries' && (
-        <DeliveryManagementView
-          deliveries={deliveries}
-          searchQuery={searchQuery}
-          onUpdateDeliveryStatus={handleUpdateDeliveryStatus}
-          onJumpToRoute={handleJumpToRoute}
-        />
+        <DeliveryManagementView searchQuery={searchQuery} onJumpToRoute={handleJumpToRoute} />
       )}
 
       {/* 6. DISPATCH MANAGEMENT */}

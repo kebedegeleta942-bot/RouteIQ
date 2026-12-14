@@ -282,6 +282,12 @@ export function buildOperationalAlerts(state: FleetState, now = Date.now()): Ope
     out.push({ id: `inc-act-${i.id}-${a.id}`, group: 'safety', severity: 'warning', title: `Overdue corrective action on ${i.id}`, detail: `${a.description} · owner ${a.owner}`, section: 'drivers' });
   }));
 
+  state.deliveries.filter((d) => d.status === 'Failed').slice(0, 6).forEach((d) =>
+    out.push({ id: `delfail-${d.id}`, group: 'critical', severity: 'warning', title: `${d.id} failed — ${d.customerName}`, detail: `${d.failureReason ?? 'Delivery attempt failed'}. Reschedule or return to origin.`, section: 'deliveries' })
+  );
+  const openFb = state.customerFeedback.filter((f) => f.resolution === 'Open').length;
+  if (openFb) out.push({ id: 'cfb-open', group: 'critical', severity: 'info', title: `${openFb} customer feedback item${openFb > 1 ? 's' : ''} awaiting follow-up`, detail: 'Low ratings are opened for follow-up automatically.', section: 'deliveries' });
+
   state.routes.filter((r) => r.deviationKm && r.status !== 'Completed' && !state.ackedAlerts[`dev:${r.id}`]).forEach((r) =>
     out.push({ id: `dev-${r.id}`, group: 'deviation', severity: 'warning', title: `${r.id} off planned path by ${r.deviationKm} km`, detail: `${r.vehicleId} · ${r.driverName}. ${r.deviationNote ?? ''} (simulated)`, section: 'live-tracking' })
   );

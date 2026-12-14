@@ -2,6 +2,11 @@ import {
   ActivityRecord,
   AppNotification,
   CustomerDelivery,
+  Customer,
+  ServiceAgreement,
+  CustomerFeedback,
+  DeliveryEvent,
+  DeliveryMessage,
   DeliveryStatus,
   Dispatch,
   FleetDriver,
@@ -46,6 +51,9 @@ export interface FleetState {
   vehicles: FleetVehicle[];
   drivers: FleetDriver[];
   deliveries: CustomerDelivery[];
+  customers: Customer[];
+  agreements: ServiceAgreement[];
+  customerFeedback: CustomerFeedback[];
   dispatches: Dispatch[];
   maintenanceOrders: MaintenanceOrder[];
   repairTickets: RepairTicket[];
@@ -102,6 +110,13 @@ export type FleetAction =
   | { type: 'ASSIGN_DRIVER'; vehicleId: string; driverId: string | null; at: string }
   | { type: 'CREATE_DELIVERY'; delivery: CustomerDelivery; at: string }
   | { type: 'UPDATE_DELIVERY_STATUS'; id: string; status: DeliveryStatus; at: string }
+  | { type: 'PATCH_DELIVERY'; id: string; patch: Partial<CustomerDelivery>; event?: DeliveryEvent; messages?: DeliveryMessage[]; title?: string; detail?: string; severity?: 'Info' | 'Medium' | 'High'; notify?: boolean; at: string }
+  | { type: 'ADD_CUSTOMER'; customer: Customer; at: string }
+  | { type: 'UPDATE_CUSTOMER'; id: string; patch: Partial<Customer> }
+  | { type: 'ADD_AGREEMENT'; agreement: ServiceAgreement }
+  | { type: 'UPDATE_AGREEMENT'; id: string; patch: Partial<ServiceAgreement> }
+  | { type: 'ADD_CUSTOMER_FEEDBACK'; feedback: CustomerFeedback }
+  | { type: 'UPDATE_CUSTOMER_FEEDBACK'; id: string; patch: Partial<CustomerFeedback> }
   | { type: 'CREATE_DISPATCH'; dispatch: Dispatch; route: FreightRoute; at: string }
   | { type: 'APPROVE_DISPATCH'; id: string; at: string }
   | { type: 'START_TRIP'; id: string; at: string }
@@ -227,7 +242,7 @@ function applyComplete(s: FleetState, d: Dispatch, at: string, actualKm: number,
     ...s,
     dispatches: s.dispatches.map((x) => (x.id === d.id ? { ...x, status: 'Completed', completedAt: at, actualDistanceKm: actualKm, actualDurationHours: Number(actualHours.toFixed(1)), notes: onTime ? 'Trip completed (simulated).' : 'Trip completed behind schedule (simulated).' } : x)),
     routes: mapRoute(s, d.routeId, (r) => ({ ...r, status: 'Completed', progressPct: 100, completedAt: at, actualDistanceMiles: Number(miles.toFixed(1)), stops: r.stops.map((st) => ({ ...st, status: 'Departed' as const })) })),
-    deliveries: s.deliveries.map((x) => (d.deliveryIds.includes(x.id) && !['Failed', 'Returned', 'Cancelled'].includes(x.status) ? { ...x, status: 'Delivered', deliveredAt: at, onTime } : x)),
+    deliveries: s.deliveries.map((x) => (d.deliveryIds.includes(x.id) && !['Failed', 'Returned', 'Cancelled', 'Pending'].includes(x.status) ? { ...x, status: 'Delivered', deliveredAt: at, onTime, history: [...(x.history ?? []), { at, status: 'Delivered' as const, note: 'Trip completed' }] } : x)),
     vehicles: s.vehicles.map((v) =>
       v.id === d.vehicleId
         ? {
@@ -628,6 +643,30 @@ export function fleetReducer(s: FleetState, a: FleetAction): FleetState {
       return { ...s, leaves: [a.record, ...s.leaves], activities: withAct(s, { category: 'Fleet', title: `${a.record.type} scheduled`, detail: `${s.drivers.find((d) => d.id === a.record.driverId)?.name ?? a.record.driverId} · ${a.record.start} to ${a.record.end}`, entityId: a.record.driverId }, a.at) };
     case 'CANCEL_LEAVE':
       return { ...s, leaves: s.leaves.map((l) => (l.id === a.id ? { ...l, cancelled: true } : l)) };
+
+    case 'PATCH_DELIVERY': {
+      if (!s.deliveries.some((d) => d.id === a.id)) return s;
+      const deliveries = s.deliveries.map((d) => (d.id === a.id ? { ...d, ...a.patch, history: a.event ? [...(d.history ?? []), a.event] : d.history, messages: a.messages?.length ? [...(d.messages ?? []), ...a.messages] : d.messages } : d));
+      const d = deliveries.find((x) => x.id === a.id)!;
+      const next = { ...s, deliveries };
+      return {
+        ...next,
+        notifications: a.notify ? withNote(next, { category: 'Dispatch', severity: a.severity ?? 'Info', title: a.title ?? `Delivery ${d.id} updated`, message: a.detail ?? d.status, targetSection: 'deliveries' }, a.at) : s.notifications,
+        activities: a.title ? withAct(next, { category: 'Delivery', title: a.title, detail: a.detail ?? d.customerName, entityId: d.id }, a.at) : s.activities,
+      };
+    }
+    case 'ADD_CUSTOMER':
+      return { ...s, customers: [a.customer, ...s.customers], activities: withAct(s, { category: 'Delivery', title: `Customer ${a.customer.name} registered`, detail: a.customer.id, entityId: a.customer.id }, a.at) };
+    case 'UPDATE_CUSTOMER':
+      return { ...s, customers: s.customers.map((c) => (c.id === a.id ? { ...c, ...a.patch } : c)) };
+    case 'ADD_AGREEMENT':
+      return { ...s, agreements: [a.agreement, ...s.agreements] };
+    case 'UPDATE_AGREEMENT':
+      return { ...s, agreements: s.agreements.map((x) => (x.id === a.id ? { ...x, ...a.patch } : x)) };
+    case 'ADD_CUSTOMER_FEEDBACK':
+      return { ...s, customerFeedback: [a.feedback, ...s.customerFeedback] };
+    case 'UPDATE_CUSTOMER_FEEDBACK':
+      return { ...s, customerFeedback: s.customerFeedback.map((x) => (x.id === a.id ? { ...x, ...a.patch } : x)) };
 
     case 'PUSH_NOTIFICATION':
       return { ...s, notifications: [a.notification, ...s.notifications] };
