@@ -291,7 +291,7 @@ const MODULE_META: Record<
   dispatch: {
     group: 'Operations',
     title: 'Dispatch Management',
-    subtitle: 'Trip manifests, status resolution & CSV export',
+    subtitle: 'Approvals, trip manifests and reassignment',
   },
   'route-planning': {
     group: 'Operations',

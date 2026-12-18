@@ -118,13 +118,15 @@ export type FleetAction =
   | { type: 'ADD_CUSTOMER_FEEDBACK'; feedback: CustomerFeedback }
   | { type: 'UPDATE_CUSTOMER_FEEDBACK'; id: string; patch: Partial<CustomerFeedback> }
   | { type: 'CREATE_DISPATCH'; dispatch: Dispatch; route: FreightRoute; at: string }
-  | { type: 'APPROVE_DISPATCH'; id: string; at: string }
+  | { type: 'APPROVE_DISPATCH'; id: string; at: string; by?: string; note?: string }
+  | { type: 'PATCH_DISPATCH'; id: string; at: string; event: string; note?: string; patch?: Partial<Dispatch> }
+  | { type: 'REASSIGN_DISPATCH'; id: string; at: string; vehicleId: string; driverId: string; reason: string }
   | { type: 'START_TRIP'; id: string; at: string }
   | { type: 'PAUSE_TRIP'; id: string; at: string }
   | { type: 'RESUME_TRIP'; id: string; at: string }
   | { type: 'ADVANCE_TRIP'; id: string; pct: number }
   | { type: 'COMPLETE_TRIP'; id: string; at: string; actualKm: number; actualHours: number }
-  | { type: 'CANCEL_DISPATCH'; id: string; at: string }
+  | { type: 'CANCEL_DISPATCH'; id: string; at: string; reason?: string; rejected?: boolean }
   | { type: 'RECORD_DELAY'; id: string; reason: string; at: string }
   | { type: 'CREATE_ROUTE'; route: FreightRoute; at: string }
   | { type: 'UPDATE_ROUTE_STATUS'; routeId: string; status: RouteStatus; at: string; actualKm?: number; actualHours?: number }
@@ -278,7 +280,24 @@ function applyComplete(s: FleetState, d: Dispatch, at: string, actualKm: number,
   };
 }
 
+/** Appends a dispatch audit-trail event whenever a dispatch is created or changes status. */
 export function fleetReducer(s: FleetState, a: FleetAction): FleetState {
+  const next = baseReducer(s, a);
+  if (next === s || next.dispatches === s.dispatches || a.type === 'REPLACE_STATE') return next;
+  const at = ('at' in a && typeof a.at === 'string' ? a.at : undefined) ?? new Date().toISOString();
+  const note = 'reason' in a && typeof a.reason === 'string' ? a.reason : 'note' in a && typeof a.note === 'string' ? a.note : undefined;
+  const prev = new Map(s.dispatches.map((d) => [d.id, d]));
+  const dispatches = next.dispatches.map((d) => {
+    const before = prev.get(d.id);
+    if (!before) return d.history?.length ? d : { ...d, history: [{ at, event: 'Created', note: `${d.priority} priority · ${d.deliveryIds.length} deliveries` }] };
+    if (before.status === d.status) return d;
+    const label = a.type === 'CANCEL_DISPATCH' && a.rejected ? 'Rejected' : d.status === 'Approved' ? 'Approved' : d.status === 'In Progress' ? (before.status === 'Paused' ? 'Resumed' : before.status === 'Delayed' ? 'Back on schedule' : 'Trip started') : d.status;
+    return { ...d, history: [...(d.history ?? []), { at, event: label, note }] };
+  });
+  return { ...next, dispatches };
+}
+
+function baseReducer(s: FleetState, a: FleetAction): FleetState {
   switch (a.type) {
     case 'REPLACE_STATE':
       return a.state;
@@ -356,7 +375,44 @@ export function fleetReducer(s: FleetState, a: FleetAction): FleetState {
       };
     }
     case 'APPROVE_DISPATCH':
-      return { ...s, dispatches: s.dispatches.map((d) => (d.id === a.id && d.status === 'Pending' ? { ...d, status: 'Approved' } : d)), activities: withAct(s, { category: 'Dispatch', title: `Dispatch approved`, detail: a.id, entityId: a.id }, a.at) };
+      return { ...s, dispatches: s.dispatches.map((d) => (d.id === a.id && d.status === 'Pending' ? { ...d, status: 'Approved', approvedBy: a.by ?? 'Operations', approvedAt: a.at, approvalNote: a.note } : d)), activities: withAct(s, { category: 'Dispatch', title: `Dispatch approved`, detail: a.id, entityId: a.id }, a.at) };
+    case 'PATCH_DISPATCH': {
+      const d = s.dispatches.find((x) => x.id === a.id);
+      if (!d) return s;
+      return {
+        ...s,
+        dispatches: s.dispatches.map((x) => (x.id === a.id ? { ...x, ...a.patch, history: [...(x.history ?? []), { at: a.at, event: a.event, note: a.note }] } : x)),
+      };
+    }
+    case 'REASSIGN_DISPATCH': {
+      const d = s.dispatches.find((x) => x.id === a.id);
+      if (!d) return s;
+      const newVeh = s.vehicles.find((v) => v.id === a.vehicleId);
+      const newDrv = s.drivers.find((x) => x.id === a.driverId);
+      if (!newVeh || !newDrv) return s;
+      const live = ['In Progress', 'Paused', 'Delayed'].includes(d.status);
+      const vChanged = a.vehicleId !== d.vehicleId;
+      const dChanged = a.driverId !== d.driverId;
+      const parts = [vChanged ? `vehicle ${d.vehicleId} → ${a.vehicleId}` : '', dChanged ? `driver ${d.driverId} → ${a.driverId}` : ''].filter(Boolean).join(', ');
+      return {
+        ...s,
+        dispatches: s.dispatches.map((x) => (x.id === a.id ? { ...x, vehicleId: a.vehicleId, driverId: a.driverId, history: [...(x.history ?? []), { at: a.at, event: `Reassigned: ${parts}`, note: a.reason }] } : x)),
+        routes: mapRoute(s, d.routeId, (r) => ({ ...r, vehicleId: a.vehicleId, vehicleType: newVeh.vehicleType, driverName: newDrv.name, driverId: newDrv.id })),
+        deliveries: s.deliveries.map((x) => (d.deliveryIds.includes(x.id) ? { ...x, vehicleId: a.vehicleId, driverId: a.driverId } : x)),
+        vehicles: s.vehicles.map((v) => {
+          if (vChanged && v.id === d.vehicleId && live) return { ...v, status: 'Available', currentRouteId: null };
+          if (vChanged && v.id === a.vehicleId && live) return { ...v, status: 'In Transit', currentRouteId: d.routeId };
+          return v;
+        }),
+        drivers: s.drivers.map((x) => {
+          if (dChanged && x.id === d.driverId && live) return { ...x, status: 'Available', activeRouteId: null };
+          if (dChanged && x.id === a.driverId && live) return { ...x, status: 'On Duty - Driving', activeRouteId: d.routeId };
+          return x;
+        }),
+        notifications: withNote(s, { category: 'Dispatch', severity: 'Info', title: `${d.reference} reassigned`, message: `${parts}. Reason: ${a.reason}`, targetSection: 'dispatch' }, a.at),
+        activities: withAct(s, { category: 'Dispatch', title: `${d.reference} reassigned`, detail: parts, entityId: d.id }, a.at),
+      };
+    }
     case 'START_TRIP': {
       const d = s.dispatches.find((x) => x.id === a.id);
       if (!d || !['Pending', 'Approved'].includes(d.status)) return s;
@@ -388,7 +444,7 @@ export function fleetReducer(s: FleetState, a: FleetAction): FleetState {
       if (!d || !['Pending', 'Approved'].includes(d.status)) return s;
       return {
         ...s,
-        dispatches: s.dispatches.map((x) => (x.id === a.id ? { ...x, status: 'Cancelled' } : x)),
+        dispatches: s.dispatches.map((x) => (x.id === a.id ? { ...x, status: 'Cancelled', rejectionReason: a.reason } : x)),
         routes: mapRoute(s, d.routeId, (r) => ({ ...r, status: 'Scheduled' as const, delayReason: 'Dispatch cancelled' })),
         deliveries: s.deliveries.map((x) => (d.deliveryIds.includes(x.id) ? { ...x, status: 'Pending', dispatchId: '', vehicleId: undefined, driverId: undefined, routeId: '' } : x)),
         activities: withAct(s, { category: 'Dispatch', title: `${d.reference} cancelled`, detail: 'Deliveries returned to the unassigned list', entityId: d.id }, a.at),

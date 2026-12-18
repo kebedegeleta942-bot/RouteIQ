@@ -587,6 +587,18 @@ export interface Dispatch {
   notes?: string;
   delayReason?: string;
   createdAt: string;
+  /** Update 6 — approval workflow and audit trail */
+  approvedBy?: string;
+  approvedAt?: string;
+  approvalNote?: string;
+  rejectionReason?: string;
+  history?: DispatchEvent[];
+}
+
+export interface DispatchEvent {
+  at: string; // ISO
+  event: string;
+  note?: string;
 }
 
 export interface HubVisit {

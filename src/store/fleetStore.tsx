@@ -172,6 +172,8 @@ export type Result<T = unknown> = { ok: true; data?: T } | { ok: false; error: s
 const fail = (error: string, errors?: string[]): Result<never> => ({ ok: false, error, errors });
 
 /** Builds the dispatch and route for a set of deliveries without touching state, so callers can validate before committing. */
+export const DISPATCH_APPROVER = 'Fleet Operations Director';
+
 function planDispatch(st: FleetState, i: DispatchCreateInput): Result<{ dispatchRec: Dispatch; route: FreightRoute }> {
   const nowIso = () => new Date().toISOString();
   const v = validateDispatch(st, i);
@@ -454,13 +456,16 @@ export interface FleetActions {
   resolveCustomerFeedback: (id: string, resolution: FeedbackResolution, note?: string) => Result;
   validateDispatchInput: (input: DispatchCreateInput) => ValidationResult;
   createDispatch: (input: DispatchCreateInput) => Result<Dispatch>;
-  approveDispatch: (id: string) => Result;
+  approveDispatch: (id: string, note?: string) => Result;
+  rejectDispatch: (id: string, reason: string) => Result;
+  reassignDispatch: (id: string, input: { vehicleId: string; driverId: string; reason: string }) => Result;
+  addDispatchNote: (id: string, note: string) => Result;
   startTrip: (id: string) => Result;
   pauseTrip: (id: string) => Result;
   resumeTrip: (id: string) => Result;
   advanceTrip: (id: string, pct: number) => Result;
   completeTrip: (id: string) => Result;
-  cancelDispatch: (id: string) => Result;
+  cancelDispatch: (id: string, reason?: string) => Result;
   recordDelay: (id: string, reason: string) => Result;
   planRoute: (input: RoutePlanInput) => Result<FreightRoute>;
   createMaintenance: (input: MaintenanceInput) => Result<MaintenanceOrder>;
@@ -1007,14 +1012,55 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return { ok: true, data: dispatchRec };
       },
 
-      approveDispatch: (id) => {
-        dispatch({ type: 'APPROVE_DISPATCH', id, at: nowIso() });
+      approveDispatch: (id, note) => {
+        const d = s().dispatches.find((x) => x.id === id);
+        if (!d) return fail('Dispatch not found.');
+        if (d.status !== 'Pending') return fail(`${d.reference} is ${d.status}; only Pending dispatches can be approved.`);
+        dispatch({ type: 'APPROVE_DISPATCH', id, at: nowIso(), by: DISPATCH_APPROVER, note: note?.trim() || undefined });
+        return { ok: true };
+      },
+      rejectDispatch: (id, reason) => {
+        const d = s().dispatches.find((x) => x.id === id);
+        if (!d) return fail('Dispatch not found.');
+        if (d.status !== 'Pending') return fail(`${d.reference} is ${d.status}; only Pending dispatches can be rejected.`);
+        if (!reason.trim()) return fail('Enter a rejection reason.');
+        dispatch({ type: 'CANCEL_DISPATCH', id, at: nowIso(), reason: reason.trim(), rejected: true });
+        return { ok: true };
+      },
+      addDispatchNote: (id, note) => {
+        const d = s().dispatches.find((x) => x.id === id);
+        if (!d) return fail('Dispatch not found.');
+        if (!note.trim()) return fail('Enter a note.');
+        dispatch({ type: 'PATCH_DISPATCH', id, at: nowIso(), event: 'Note added', note: note.trim(), patch: { notes: [d.notes, note.trim()].filter(Boolean).join(' · ') } });
+        return { ok: true };
+      },
+      reassignDispatch: (id, input) => {
+        const st = s();
+        const d = st.dispatches.find((x) => x.id === id);
+        if (!d) return fail('Dispatch not found.');
+        if (!['Pending', 'Approved', 'Paused'].includes(d.status)) return fail(d.status === 'In Progress' || d.status === 'Delayed' ? 'Pause the trip before reassigning it.' : `${d.reference} is ${d.status} and cannot be reassigned.`);
+        if (!input.reason.trim()) return fail('Enter a reason for the reassignment.');
+        const vChanged = input.vehicleId !== d.vehicleId;
+        const dChanged = input.driverId !== d.driverId;
+        if (!vChanged && !dChanged) return fail('Choose a different vehicle or driver.');
+        // Validate as if this dispatch were being created fresh; the vehicle/driver that stay on the trip count as available.
+        const ctx = {
+          ...st,
+          deliveries: st.deliveries.map((x) => (d.deliveryIds.includes(x.id) ? { ...x, status: 'Pending' as const } : x)),
+          dispatches: st.dispatches.filter((x) => x.id !== id),
+          vehicles: st.vehicles.map((x) => (x.id === d.vehicleId && !vChanged ? { ...x, status: 'Available' as const } : x)),
+          drivers: st.drivers.map((x) => (x.id === d.driverId && !dChanged ? { ...x, status: 'Available' as const } : x)),
+        };
+        const v = validateDispatch(ctx, { deliveryIds: d.deliveryIds, vehicleId: input.vehicleId, driverId: input.driverId, originHubId: d.originHubId, destinationHubId: d.destinationHubId, scheduledDeparture: d.scheduledDeparture, expectedArrival: d.expectedArrival });
+        if (v.errors.length) return fail(v.errors[0], v.errors);
+        dispatch({ type: 'REASSIGN_DISPATCH', id, at: nowIso(), vehicleId: input.vehicleId, driverId: input.driverId, reason: input.reason.trim() });
         return { ok: true };
       },
       startTrip: (id) => {
         const d = s().dispatches.find((x) => x.id === id);
         if (!d) return fail('Dispatch not found.');
         if (!['Pending', 'Approved'].includes(d.status)) return fail(`${d.reference} is ${d.status} and cannot be started.`);
+        if (d.status === 'Pending' && d.priority !== 'Standard') return fail(`${d.priority} priority dispatches must be approved before the trip starts.`);
         const veh = s().vehicles.find((x) => x.id === d.vehicleId);
         const drv = s().drivers.find((x) => x.id === d.driverId);
         if (veh?.status !== 'Available') return fail(`${d.vehicleId} is ${veh?.status ?? 'unavailable'} and cannot start a trip.`);
@@ -1046,8 +1092,11 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         dispatch({ type: 'COMPLETE_TRIP', id, at: nowIso(), actualKm, actualHours });
         return { ok: true };
       },
-      cancelDispatch: (id) => {
-        dispatch({ type: 'CANCEL_DISPATCH', id, at: nowIso() });
+      cancelDispatch: (id, reason) => {
+        const d = s().dispatches.find((x) => x.id === id);
+        if (!d) return fail('Dispatch not found.');
+        if (!['Pending', 'Approved'].includes(d.status)) return fail(`${d.reference} is ${d.status}; started trips cannot be cancelled.`);
+        dispatch({ type: 'CANCEL_DISPATCH', id, at: nowIso(), reason: reason?.trim() || undefined });
         return { ok: true };
       },
       recordDelay: (id, reason) => {

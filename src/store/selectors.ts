@@ -286,6 +286,8 @@ export function buildOperationalAlerts(state: FleetState, now = Date.now()): Ope
     out.push({ id: `delfail-${d.id}`, group: 'critical', severity: 'warning', title: `${d.id} failed — ${d.customerName}`, detail: `${d.failureReason ?? 'Delivery attempt failed'}. Reschedule or return to origin.`, section: 'deliveries' })
   );
   const openFb = state.customerFeedback.filter((f) => f.resolution === 'Open').length;
+  const awaiting = state.dispatches.filter((d) => d.status === 'Pending' && d.priority !== 'Standard');
+  if (awaiting.length) out.push({ id: 'dsp-approval', group: 'critical', severity: 'warning', title: `${awaiting.length} dispatch${awaiting.length > 1 ? 'es' : ''} awaiting approval`, detail: `${awaiting.slice(0, 3).map((d) => d.reference).join(', ')} — High and Urgent trips cannot start until approved.`, section: 'dispatch' });
   if (openFb) out.push({ id: 'cfb-open', group: 'critical', severity: 'info', title: `${openFb} customer feedback item${openFb > 1 ? 's' : ''} awaiting follow-up`, detail: 'Low ratings are opened for follow-up automatically.', section: 'deliveries' });
 
   state.routes.filter((r) => r.deviationKm && r.status !== 'Completed' && !state.ackedAlerts[`dev:${r.id}`]).forEach((r) =>

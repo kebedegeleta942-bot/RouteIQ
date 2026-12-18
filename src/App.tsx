@@ -6,9 +6,7 @@ import {
   FleetCompositionPanel,
 } from './components/AnalyticsCharts';
 import { DesktopShell } from './components/DesktopShell';
-import { DispatchTable } from './components/DispatchTable';
 import { HubsDirectoryView } from './components/HubsDirectoryView';
-import { RouteInspectorPanel } from './components/RouteInspectorPanel';
 import { RouteMapCanvas } from './components/RouteMapCanvas';
 import { RoutePlannerView } from './components/RoutePlannerView';
 import { CommandOverviewView } from './components/modules/CommandOverviewView';
@@ -21,6 +19,7 @@ import {
   AiIntelligenceView,
   CostManagementView,
 } from './components/modules/IntelligenceModules';
+import { DispatchManagementView } from './components/modules/DispatchManagementView';
 import { DeliveryManagementView } from './components/modules/DeliveryManagementView';
 import { DriverManagementView } from './components/modules/DriverManagementView';
 import { VehicleManagementView } from './components/modules/VehicleManagementView';
@@ -291,23 +290,7 @@ function AppShell() {
 
       {/* 6. DISPATCH MANAGEMENT */}
       {activeSection === 'dispatch' && (
-        <div className="grid grid-cols-12 gap-6 items-start">
-          <div className="col-span-8">
-            <DispatchTable
-              routes={filteredRoutes}
-              selectedRouteId={selectedRoute?.id ?? null}
-              onSelectRoute={setSelectedRouteId}
-              onUpdateStatus={handleUpdateRouteStatus}
-            />
-          </div>
-          <div className="col-span-4">
-            <RouteInspectorPanel
-              route={selectedRoute}
-              onUpdateStatus={handleUpdateRouteStatus}
-              onFocusNetworkView={() => setActiveSection('live-tracking')}
-            />
-          </div>
-        </div>
+        <DispatchManagementView searchQuery={searchQuery} onJumpToRoute={handleJumpToRoute} />
       )}
 
       {/* 7. ROUTE PLANNING */}

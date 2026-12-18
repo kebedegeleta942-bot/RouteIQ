@@ -198,3 +198,12 @@
 @media (prefers-reduced-motion: reduce) {
   .rq-modal-backdrop, .rq-modal-panel, .rq-toast, .rq-fade-in { animation: none; }
 }
+
+/* Update 6 — printable dispatch manifest */
+@media print {
+  body * { visibility: hidden !important; }
+  #rq-print-area, #rq-print-area * { visibility: visible !important; }
+  #rq-print-area { position: absolute; left: 0; top: 0; width: 100%; background: #fff !important; color: #000 !important; padding: 24px; }
+  #rq-print-area * { color: #000 !important; border-color: #999 !important; background: transparent !important; }
+  .rq-no-print { display: none !important; }
+}
